@@ -19,7 +19,10 @@ export interface PlantProfile {
   ph: [number, number];
   ec: [number, number];
   fact: string;
+  imageUrl?: string;
 }
+
+export type TranslationMap = Record<string, string>;
 
 export interface SensorReadings {
   moisture: number;
@@ -65,6 +68,128 @@ export interface DiagnosticItem {
   high: boolean;
   ok: boolean;
   advice: string;
+}
+
+export type SensorCategory = 'All' | 'Soil' | 'Climate' | 'Light' | 'Water Chemistry' | 'Actuator' | 'Prototyping';
+
+export interface SensorHardwareItem {
+  id: string;
+  name: string;
+  model: string;
+  category: Exclude<SensorCategory, 'All'>;
+  parameter: string;
+  pin: string;
+  priceInr: number;
+  imageUrl: string;
+  amazonUrl: string;
+  description: string;
+}
+
+export interface BotanicalSuggestion {
+  scientific: string;
+  category: Exclude<PlantCategory, 'All'>;
+  fact: string;
+  moisture?: [number, number];
+  temp?: [number, number];
+  humidity?: [number, number];
+  lux?: [number, number];
+  ph?: [number, number];
+  ec?: [number, number];
+}
+
+export interface AuthUser {
+  id: string;
+  name: string;
+  phone: string;
+  profileImage?: string | null;
+  preferredLang?: string;
+}
+
+export type ReportPeriod = '24h' | '7d' | 'monthly' | 'yearly';
+
+export interface ReportSummaryPoint {
+  label: string;
+  health: number;
+  moisture: number;
+}
+
+export interface SavedHealthReport {
+  id: string;
+  title: string;
+  plantName: string;
+  scientific: string;
+  period: ReportPeriod;
+  healthScore: number;
+  grade: string;
+  sensors: SensorReadings;
+  factorScores: {
+    moisture: number;
+    lux: number;
+    temp: number;
+    humidity: number;
+    ph: number;
+  };
+  litersSaved: number;
+  createdAt: string;
+  chartPoints: ReportSummaryPoint[];
+}
+
+export interface AgroCardTransaction {
+  id: string;
+  monthKey: string;
+  dateKey: string;
+  type: 'enrollment' | 'growth';
+  amount: number;
+  plantId: string;
+  plantName: string;
+  createdAt: string;
+}
+
+export interface AgroCardMonthlySummary {
+  monthKey: string;
+  agroCardEarned: number;
+  plantsEnrolledCount: number;
+  growthDaysLogged: number;
+  peakLimit: number;
+}
+
+export interface EnrolledPlantRecord {
+  id: string;
+  plant: PlantProfile;
+  enrolledAt: string;
+  enrolledMonth: string;
+  creditedGrowthDays: string[];
+}
+
+export interface AgroCardState {
+  monthKey: string;
+  todayKey: string;
+  monthlyAgroCard: number;
+  lifetimeAgroCard: number;
+  monthlyPlantsAdded: number;
+  totalEnrolledPlants: number;
+  plantLimit: number;
+  limitUnlocked: boolean;
+  agroCardToUnlock: number;
+  enrolledPlants: EnrolledPlantRecord[];
+  ledger: AgroCardTransaction[];
+  monthlyArchive: AgroCardMonthlySummary[];
+}
+
+export interface MobileDeviceInfo {
+  id: string;
+  name: string;
+  isMain: boolean;
+  createdAt: string;
+  lastActiveAt: string;
+  activeSession: boolean;
+}
+
+export interface AuthSessionState {
+  token: string;
+  user: AuthUser;
+  currentDevice: MobileDeviceInfo;
+  devices: MobileDeviceInfo[];
 }
 
 export interface BleGattCharacteristic {
@@ -114,4 +239,39 @@ export interface SpeechRecognitionInstance {
 export interface SpeechWindow extends Window {
   SpeechRecognition?: new () => SpeechRecognitionInstance;
   webkitSpeechRecognition?: new () => SpeechRecognitionInstance;
+}
+
+export interface PlantNotificationItem {
+  id: string;
+  dedupKey?: string;
+  plantId: string;
+  plantName: string;
+  metricKey: keyof SensorReadings | 'reservoir' | 'pump' | 'bt';
+  severity: 'warning' | 'critical' | 'info';
+  title: string;
+  message: string;
+  time: string;
+  createdAt: number;
+  read: boolean;
+  actionType?: 'pump_on' | 'open_irrigation' | 'open_detector' | 'refill_tank';
+}
+
+export type PlantActionCategory =
+  | 'monitoring'
+  | 'enrollment'
+  | 'growth'
+  | 'irrigation'
+  | 'detector'
+  | 'report'
+  | 'bluetooth';
+
+export interface PlantActionEntry {
+  id: string;
+  plantId: string;
+  plantName: string;
+  category: PlantActionCategory;
+  title: string;
+  detail: string;
+  time: string;
+  timestamp: number;
 }

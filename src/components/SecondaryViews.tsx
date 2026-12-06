@@ -5,6 +5,7 @@ import {
   Zap,
   Play,
   Square,
+  Power,
   ShieldCheck,
   Bluetooth,
   Download,
@@ -23,18 +24,30 @@ import {
   Users,
   Loader2,
   AlertCircle,
+  Mail,
+  Copy,
+  Check,
 } from 'lucide-react';
 import {
   INSPIRATIONAL_MENTORS,
   QUIZ_QUESTIONS,
+  REVIEW_EMAIL,
   SCIENCE_LESSONS,
   WATER_SOURCES,
   getGrade,
 } from '../data/agrosmart';
+import {
+  buildPeriodTrendPoints,
+  createReportSnapshotPayload,
+  downloadHealthReportPdf,
+} from '../utils/pdfReport';
+import type { TranslateFn } from './AuthAndPhoneViews';
 import type {
   ChatMessage,
   LanguageOption,
   PlantProfile,
+  ReportPeriod,
+  SavedHealthReport,
   SensorReadings,
   TerminalLogEntry,
   WaterSourceKey,
@@ -50,11 +63,14 @@ interface IrrigationViewProps {
   waterSource: WaterSourceKey;
   setWaterSource: (src: WaterSourceKey) => void;
   pumpActive: boolean;
-  onToggleManualPump: () => void;
+  onPumpOn: () => void;
+  onPumpOff: () => void;
   pulseSecondsLeft: number;
   onTriggerWaterPulse: () => void;
   litersSaved: number;
+  terminalLogs: TerminalLogEntry[];
   onSendCommand: (cmd: string) => void;
+  t: TranslateFn;
 }
 
 export function IrrigationView({
@@ -67,11 +83,14 @@ export function IrrigationView({
   waterSource,
   setWaterSource,
   pumpActive,
-  onToggleManualPump,
+  onPumpOn,
+  onPumpOff,
   pulseSecondsLeft,
   onTriggerWaterPulse,
   litersSaved,
+  terminalLogs,
   onSendCommand,
+  t,
 }: IrrigationViewProps) {
   const tankPct = Math.round((reservoirLiters / 200) * 100);
   const rootHealthOk = sensors.moisture <= activePlant.moisture[1] && sensors.moisture >= activePlant.moisture[0];
@@ -80,9 +99,9 @@ export function IrrigationView({
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold tracking-tight">Water Supply &amp; Irrigation</h2>
+          <h2 className="text-2xl font-bold tracking-tight">{t('irrigationTitle')}</h2>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Automated moisture-driven relay control and reservoir water quality management.
+            {t('irrigationDesc')}
           </p>
         </div>
         <div className="inline-flex p-1 rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-white dark:bg-[#121A16]">
@@ -99,7 +118,7 @@ export function IrrigationView({
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              {m === 'auto' ? 'Smart Auto' : 'Manual Mode'}
+              {m === 'auto' ? t('smartAuto') : t('manualMode')}
             </button>
           ))}
         </div>
@@ -112,7 +131,7 @@ export function IrrigationView({
             <div className="flex items-center justify-between">
               <h3 className="font-bold flex items-center gap-2">
                 <Waves className="w-5 h-5 text-cyan-500 dark:text-cyan-400" />
-                Water Reservoir Tank
+                {t('reservoirTank')}
               </h3>
               <span className="text-xs font-mono tabular-nums text-cyan-700 dark:text-cyan-400">
                 {reservoirLiters.toFixed(1)} / 200 L
@@ -136,7 +155,7 @@ export function IrrigationView({
 
             <div>
               <label className="text-xs font-semibold block mb-1.5 text-slate-600 dark:text-slate-400">
-                Water Source
+                {t('waterSourceLabel')}
               </label>
               <select
                 value={waterSource}
@@ -159,7 +178,7 @@ export function IrrigationView({
             onClick={onRefillReservoir}
             className="w-full py-2.5 px-4 rounded-lg border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-800 dark:text-cyan-300 font-semibold text-sm flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
           >
-            <RefreshCw className="w-4 h-4" /> Refill Reservoir
+            <RefreshCw className="w-4 h-4" /> {t('refillReservoir')}
           </button>
         </section>
 
@@ -169,7 +188,7 @@ export function IrrigationView({
             <div className="flex items-center justify-between">
               <h3 className="font-bold flex items-center gap-2">
                 <Zap className="w-5 h-5 text-[#10B981]" />
-                Irrigation Pump &amp; Relay
+                {t('pumpRelayTitle')}
               </h3>
               <span
                 className={`text-xs font-mono font-semibold ${
@@ -182,47 +201,74 @@ export function IrrigationView({
 
             <div className="divide-y divide-emerald-100 dark:divide-emerald-900/40 text-sm">
               <div className="py-2.5 flex justify-between">
-                <span className="text-slate-600 dark:text-slate-400">Relay Pin</span>
+                <span className="text-slate-600 dark:text-slate-400">{t('relayPin')}</span>
                 <span className="font-mono">GPIO 26 / D7</span>
               </div>
               <div className="py-2.5 flex justify-between">
-                <span className="text-slate-600 dark:text-slate-400">Current Soil Moisture</span>
+                <span className="text-slate-600 dark:text-slate-400">{t('currentSoilMoisture')}</span>
                 <span className="font-mono font-bold text-[#10B981] tabular-nums">{sensors.moisture.toFixed(1)}%</span>
               </div>
               <div className="py-2.5 flex justify-between">
-                <span className="text-slate-600 dark:text-slate-400">Target ({activePlant.name})</span>
+                <span className="text-slate-600 dark:text-slate-400">{t('targetLabel')} ({activePlant.name})</span>
                 <span className="font-mono tabular-nums">
                   {activePlant.moisture[0]}–{activePlant.moisture[1]}%
                 </span>
               </div>
               <div className="py-2.5 flex justify-between">
-                <span className="text-slate-600 dark:text-slate-400">Flow Rate</span>
+                <span className="text-slate-600 dark:text-slate-400">{t('flowRate')}</span>
                 <span className="font-mono tabular-nums">{pumpActive ? '1.8 L/min' : '0.0 L/min'}</span>
               </div>
             </div>
           </div>
 
-          <div className="space-y-2">
-            <button
-              onClick={onTriggerWaterPulse}
-              disabled={pulseSecondsLeft > 0}
-              className="w-full py-2.5 px-4 rounded-lg bg-[#10B981] hover:bg-emerald-600 disabled:opacity-60 text-slate-950 font-semibold text-sm flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
-            >
-              <Play className="w-4 h-4" />
-              {pulseSecondsLeft > 0
-                ? `Smart Water Pulse (${pulseSecondsLeft}s)`
-                : 'Trigger Smart Water Pulse (15s)'}
-            </button>
+          <div className="space-y-2.5">
+            <div className="text-xs font-semibold text-center py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-900/40 bg-[#F4F8F6] dark:bg-[#0A0F0D]">
+              <span className={pumpActive ? 'text-[#10B981]' : 'text-slate-500 dark:text-slate-400'}>
+                {pumpActive ? t('pumpStatusOn') : t('pumpStatusOff')}
+              </span>
+            </div>
 
-            {irrigationMode === 'manual' && (
+            <div className="grid grid-cols-2 gap-2">
               <button
-                onClick={onToggleManualPump}
-                className="w-full py-2 px-4 rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-[#F4F8F6] dark:bg-[#0A0F0D] text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+                type="button"
+                onClick={onPumpOn}
+                disabled={pumpActive || reservoirLiters < 1}
+                className={`py-2.5 px-3 rounded-lg font-bold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                  pumpActive
+                    ? 'bg-[#10B981] text-slate-950 ring-2 ring-[#10B981]/40'
+                    : 'bg-[#10B981] hover:bg-emerald-600 disabled:opacity-50 text-slate-950'
+                }`}
+              >
+                <Power className="w-3.5 h-3.5" />
+                {t('startPump')}
+              </button>
+
+              <button
+                type="button"
+                onClick={onPumpOff}
+                disabled={!pumpActive}
+                className={`py-2.5 px-3 rounded-lg border font-bold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                  pumpActive
+                    ? 'border-rose-500/50 bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300'
+                    : 'border-emerald-200 dark:border-emerald-900/50 bg-[#F4F8F6] dark:bg-[#0A0F0D] text-slate-400 dark:text-slate-500 disabled:opacity-60'
+                }`}
               >
                 <Square className="w-3.5 h-3.5" />
-                {pumpActive ? 'Stop Pump (PUMP_OFF)' : 'Start Pump (PUMP_ON)'}
+                {t('stopPump')}
               </button>
-            )}
+            </div>
+
+            <button
+              type="button"
+              onClick={onTriggerWaterPulse}
+              disabled={pulseSecondsLeft > 0 || reservoirLiters < 2}
+              className="w-full py-2 px-4 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-[#F4F8F6] dark:bg-[#0A0F0D] hover:border-[#10B981] disabled:opacity-60 text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5 text-[#10B981]" />
+              {pulseSecondsLeft > 0
+                ? t('waterPulseActive', { sec: pulseSecondsLeft })
+                : t('triggerWaterPulse')}
+            </button>
           </div>
         </section>
 
@@ -231,38 +277,72 @@ export function IrrigationView({
           <div className="space-y-4">
             <h3 className="font-bold flex items-center gap-2">
               <ShieldCheck className="w-5 h-5 text-[#10B981]" />
-              Water Conservation Impact
+              {t('conservationTitle')}
             </h3>
 
             <div className="divide-y divide-emerald-100 dark:divide-emerald-900/40">
               <div className="py-3">
-                <p className="text-xs text-slate-600 dark:text-slate-400">Freshwater Saved vs. Flood Irrigation</p>
+                <p className="text-xs text-slate-600 dark:text-slate-400">{t('freshwaterSaved')}</p>
                 <p className="text-3xl font-bold font-mono tabular-nums text-[#10B981] mt-1">
                   {litersSaved.toFixed(1)} L
                 </p>
               </div>
               <div className="py-3">
-                <p className="text-xs text-slate-600 dark:text-slate-400">Surface Runoff Reduction</p>
+                <p className="text-xs text-slate-600 dark:text-slate-400">{t('runoffReduction')}</p>
                 <p className="text-2xl font-bold font-mono tabular-nums text-cyan-600 dark:text-cyan-400 mt-1">68%</p>
               </div>
               <div className="py-3">
-                <p className="text-xs text-slate-600 dark:text-slate-400">Root Health Status</p>
+                <p className="text-xs text-slate-600 dark:text-slate-400">{t('rootHealthStatus')}</p>
                 <p
                   className={`text-sm font-semibold mt-1 ${
                     rootHealthOk ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-600 dark:text-amber-400'
                   }`}
                 >
                   {rootHealthOk
-                    ? 'Optimal Root Oxygenation'
+                    ? t('rootOptimal')
                     : sensors.moisture < activePlant.moisture[0]
-                    ? 'Needs Hydration Pulse'
-                    : 'Moisture Saturation Warning'}
+                    ? t('rootDry')
+                    : t('rootWet')}
                 </p>
               </div>
             </div>
           </div>
         </section>
       </div>
+
+      {/* Live BT Terminal Pump & Moisture Feed inside Irrigation */}
+      <section className="rounded-xl border border-emerald-200 dark:border-emerald-900/40 bg-white dark:bg-[#121A16] p-4 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-bold flex items-center gap-2 text-emerald-700 dark:text-[#10B981]">
+            <Terminal className="w-4 h-4" />
+            <span>{t('btLiveFeedTitle')}</span>
+          </h3>
+          <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+            {activePlant.name} · {sensors.moisture.toFixed(1)}% · {pumpActive ? 'PUMP ON' : 'PUMP OFF'}
+          </span>
+        </div>
+        <div className="rounded-lg bg-[#060908] p-3 font-mono text-xs text-slate-200 space-y-1 max-h-36 overflow-y-auto">
+          {terminalLogs.slice(-5).map((log) => (
+            <div key={log.id} className="flex gap-2">
+              <span className="text-slate-500 tabular-nums shrink-0">[{log.time}]</span>
+              <span
+                className={`font-semibold shrink-0 w-7 ${
+                  log.dir === 'RX'
+                    ? 'text-emerald-400'
+                    : log.dir === 'TX'
+                    ? 'text-cyan-400'
+                    : log.dir === 'ERR'
+                    ? 'text-rose-400'
+                    : 'text-amber-400'
+                }`}
+              >
+                {log.dir}
+              </span>
+              <span className="break-all">{log.text}</span>
+            </div>
+          ))}
+        </div>
+      </section>
     </div>
   );
 }
@@ -276,6 +356,7 @@ interface TerminalViewProps {
   onExportLogs: (format: 'csv' | 'txt') => void;
   onSendCommand: (cmd: string) => void;
   onSimulatePacket: (line: string) => void;
+  t: TranslateFn;
 }
 
 export function BluetoothTerminalView({
@@ -287,6 +368,7 @@ export function BluetoothTerminalView({
   onExportLogs,
   onSendCommand,
   onSimulatePacket,
+  t,
 }: TerminalViewProps) {
   const [autoScroll, setAutoScroll] = useState(true);
   const [cmdInput, setCmdInput] = useState('');
@@ -299,21 +381,21 @@ export function BluetoothTerminalView({
   }, [terminalLogs, autoScroll]);
 
   const telemetryStrip = [
-    { label: 'Moisture', value: `${sensors.moisture.toFixed(1)}%` },
-    { label: 'Temp', value: `${sensors.temp.toFixed(1)}°C` },
-    { label: 'Humidity', value: `${sensors.humidity.toFixed(0)}%` },
-    { label: 'Sunlight', value: `${Math.round(sensors.lux).toLocaleString()} Lux` },
-    { label: 'Soil pH', value: sensors.ph.toFixed(1) },
-    { label: 'Soil EC', value: `${sensors.ec.toFixed(1)} mS/cm` },
+    { label: t('idealMoisture'), value: `${sensors.moisture.toFixed(1)}%` },
+    { label: t('idealTemp'), value: `${sensors.temp.toFixed(1)}°C` },
+    { label: t('metricHumidity'), value: `${sensors.humidity.toFixed(0)}%` },
+    { label: t('idealSunlight'), value: `${Math.round(sensors.lux).toLocaleString()} Lux` },
+    { label: t('idealSoilPh'), value: sensors.ph.toFixed(1) },
+    { label: t('metricEc'), value: `${sensors.ec.toFixed(1)} mS/cm` },
   ];
 
   return (
     <div className="space-y-5">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold tracking-tight">Sensor Monitoring &amp; Bluetooth Terminal</h2>
+          <h2 className="text-2xl font-bold tracking-tight">{t('terminalTitle')}</h2>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Stream ESP32 BLE UART / HM-10 / HC-06 serial packets directly into live dashboard gauges.
+            {t('terminalDesc')}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -322,19 +404,19 @@ export function BluetoothTerminalView({
             className="px-4 py-2 rounded-lg bg-[#10B981] hover:bg-emerald-600 text-slate-950 font-semibold text-sm flex items-center gap-2 whitespace-nowrap cursor-pointer"
           >
             <Bluetooth className="w-4 h-4" />
-            {btStatus === 'connected' ? 'Disconnect BLE' : 'Connect BLE Serial'}
+            {btStatus === 'connected' ? t('disconnectBle') : t('connectBleSerial')}
           </button>
           <button
             onClick={() => onExportLogs('csv')}
             className="px-3 py-2 rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-white dark:bg-[#121A16] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5" /> Export CSV
+            <Download className="w-3.5 h-3.5" /> {t('exportCsv')}
           </button>
           <button
             onClick={() => onExportLogs('txt')}
             className="px-3 py-2 rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-white dark:bg-[#121A16] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5" /> Export TXT
+            <Download className="w-3.5 h-3.5" /> {t('exportTxt')}
           </button>
         </div>
       </div>
@@ -357,7 +439,7 @@ export function BluetoothTerminalView({
         <div className="px-4 py-3 border-b border-emerald-100 dark:border-emerald-900/40 flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-[#0D1411]">
           <div className="flex items-center gap-2 text-xs font-mono">
             <Terminal className="w-4 h-4 text-[#10B981]" />
-            <span>Serial Console (9600 / 115200 baud)</span>
+            <span>{t('serialConsole')}</span>
           </div>
           <div className="flex items-center gap-4">
             <label className="flex items-center gap-1.5 text-xs cursor-pointer">
@@ -367,20 +449,20 @@ export function BluetoothTerminalView({
                 onChange={(e) => setAutoScroll(e.target.checked)}
                 className="accent-[#10B981]"
               />
-              Auto-scroll
+              {t('autoScroll')}
             </label>
             <button
               onClick={onClearLogs}
               className="text-xs font-medium text-rose-600 dark:text-rose-400 hover:underline flex items-center gap-1 cursor-pointer"
             >
-              <Trash2 className="w-3.5 h-3.5" /> Clear Log
+              <Trash2 className="w-3.5 h-3.5" /> {t('clearLog')}
             </button>
           </div>
         </div>
 
         <div className="h-72 overflow-y-auto p-4 font-mono text-xs bg-[#060908] text-slate-200 space-y-1.5">
           {terminalLogs.length === 0 ? (
-            <p className="text-slate-500">Serial log cleared. Send STATUS or stream BLE packets to inspect traffic.</p>
+            <p className="text-slate-500">{t('serialEmpty')}</p>
           ) : (
             terminalLogs.map((log) => (
               <div key={log.id} className="flex gap-2.5">
@@ -420,7 +502,7 @@ export function BluetoothTerminalView({
               onClick={() => onSimulatePacket('MOIST:42,TEMP:29.5,HUM:48,LUX:41000,PH:6.4,EC:1.7')}
               className="px-2.5 py-1 rounded-md border border-emerald-200 dark:border-emerald-900/50 bg-[#F4F8F6] dark:bg-[#0A0F0D] text-xs font-mono hover:border-[#10B981] cursor-pointer"
             >
-              Test RX Frame
+              {t('testRxFrame')}
             </button>
           </div>
 
@@ -437,14 +519,14 @@ export function BluetoothTerminalView({
               type="text"
               value={cmdInput}
               onChange={(e) => setCmdInput(e.target.value)}
-              placeholder="Send command over serial (e.g., STATUS, PUMP_ON)..."
+              placeholder={t('sendCmdPlaceholder')}
               className="flex-1 px-3.5 py-2 rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-[#F4F8F6] dark:bg-[#0A0F0D] text-sm font-mono focus:outline-none focus:border-[#10B981]"
             />
             <button
               type="submit"
               className="px-4 py-2 rounded-lg bg-[#10B981] hover:bg-emerald-600 text-slate-950 font-semibold text-sm flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
-              <Send className="w-4 h-4" /> Send
+              <Send className="w-4 h-4" /> {t('sendBtn')}
             </button>
           </form>
         </div>
@@ -464,43 +546,102 @@ interface ReportViewProps {
     humidity: number;
     ph: number;
   };
+  litersSaved: number;
+  ownerName?: string;
+  ownerPhone?: string;
+  onSaveReport: (
+    payload: ReturnType<typeof createReportSnapshotPayload>
+  ) => Promise<SavedHealthReport | null>;
+  t: TranslateFn;
 }
 
-export function HealthReportView({ activePlant, sensors, healthMetrics }: ReportViewProps) {
-  const [chartRange, setChartRange] = useState<'24h' | '7d'>('24h');
+export function HealthReportView({
+  activePlant,
+  sensors,
+  healthMetrics,
+  litersSaved,
+  ownerName,
+  ownerPhone,
+  onSaveReport,
+  t,
+}: ReportViewProps) {
+  const [chartRange, setChartRange] = useState<ReportPeriod>('24h');
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [savingPdf, setSavingPdf] = useState(false);
+  const [savedNotice, setSavedNotice] = useState('');
   const grade = getGrade(healthMetrics.total);
 
-  const labels =
-    chartRange === '24h'
-      ? ['00:00', '04:00', '08:00', '12:00', '16:00', '20:00', 'Now']
-      : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Today'];
+  const trendPoints = buildPeriodTrendPoints(chartRange, sensors, healthMetrics.total);
+  const step = trendPoints.length > 1 ? 560 / (trendPoints.length - 1) : 90;
 
-  const trendPoints = labels.map((label, idx) => {
-    const wave = Math.sin(idx * 1.1) * 4;
-    return {
-      label,
-      moisture: Math.max(10, Math.min(98, Math.round(sensors.moisture - 3 + idx * 0.5 + wave * 0.6))),
-      health: Math.max(35, Math.min(100, Math.round(healthMetrics.total - 4 + idx * 0.6 + wave * 0.4))),
-    };
-  });
+  const periodLabel = (period: ReportPeriod) => {
+    if (period === '24h') return t('daily24hTab');
+    if (period === '7d') return t('weekly7dTab');
+    if (period === 'monthly') return t('monthlyReportTab');
+    return t('yearlyReportTab');
+  };
+
+  const handleSaveAndDownloadPdf = async () => {
+    setSavingPdf(true);
+    setSavedNotice('');
+    try {
+      const payload = createReportSnapshotPayload({
+        plant: activePlant,
+        period: chartRange,
+        sensors,
+        healthMetrics,
+        gradeLabel: grade.label,
+        litersSaved: chartRange === 'yearly' ? litersSaved * 12 : litersSaved,
+      });
+      const saved = await onSaveReport(payload);
+      downloadHealthReportPdf({
+        ...(saved || payload),
+        ownerName,
+        ownerPhone,
+      });
+      setSavedNotice(t('reportSavedNotice'));
+    } finally {
+      setSavingPdf(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold tracking-tight">Plant Health Report — {activePlant.name}</h2>
+          <h2 className="text-2xl font-bold tracking-tight">
+            {t('reportTitle', { plant: activePlant.name })}
+          </h2>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Weighted botanical health index and {chartRange.toUpperCase()} environmental trend analysis.
+            {t('reportDesc', { range: periodLabel(chartRange) })}
           </p>
         </div>
-        <button
-          onClick={() => window.print()}
-          className="no-print px-4 py-2.5 rounded-lg bg-[#10B981] hover:bg-emerald-600 text-slate-950 font-semibold text-sm inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
-        >
-          <Printer className="w-4 h-4" /> Print / Save PDF Report
-        </button>
+        <div className="no-print flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={savingPdf}
+            onClick={() => void handleSaveAndDownloadPdf()}
+            className="px-4 py-2.5 rounded-lg bg-[#10B981] hover:bg-emerald-600 disabled:opacity-60 text-slate-950 font-semibold text-sm inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+          >
+            {savingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+            {t('saveDownloadPdfBtn')}
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="px-4 py-2.5 rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-white dark:bg-[#121A16] hover:border-[#10B981] font-semibold text-sm inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+          >
+            <Printer className="w-4 h-4 text-[#10B981]" /> {t('printSavePdf')}
+          </button>
+        </div>
       </div>
+
+      {savedNotice && (
+        <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-4 py-2.5 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+          <Check className="w-4 h-4 shrink-0" />
+          <span>{savedNotice}</span>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/40 bg-white dark:bg-[#121A16] p-6 flex flex-col items-center justify-center">
@@ -520,22 +661,24 @@ export function HealthReportView({ activePlant, sensors, healthMetrics }: Report
             </svg>
             <div className="absolute text-center">
               <div className="text-4xl font-bold font-mono tabular-nums">{healthMetrics.total}</div>
-              <div className={`text-xs font-bold tracking-wider mt-0.5 ${grade.color}`}>GRADE: {grade.label}</div>
+              <div className={`text-xs font-bold tracking-wider mt-0.5 ${grade.color}`}>
+                {t('gradeLabel')}: {grade.label}
+              </div>
             </div>
           </div>
           <p className="mt-4 text-xs text-center text-slate-600 dark:text-slate-400">
-            100-point Health Index calculated from 5 weighted vital signs.
+            {t('healthIndexNote')}
           </p>
         </div>
 
         <div className="lg:col-span-2 rounded-xl border border-emerald-200 dark:border-emerald-900/40 bg-white dark:bg-[#121A16] p-6 space-y-4">
-          <h3 className="font-bold text-lg">Weighted Factor Breakdown</h3>
+          <h3 className="font-bold text-lg">{t('weightedBreakdown')}</h3>
           {[
-            { label: 'Soil Moisture', weight: '30%', score: healthMetrics.moisture },
-            { label: 'Sunlight', weight: '25%', score: healthMetrics.lux },
-            { label: 'Temperature', weight: '20%', score: healthMetrics.temp },
-            { label: 'Humidity', weight: '15%', score: healthMetrics.humidity },
-            { label: 'Soil pH', weight: '10%', score: healthMetrics.ph },
+            { label: t('metricMoisture'), weight: '30%', score: healthMetrics.moisture },
+            { label: t('metricLux'), weight: '25%', score: healthMetrics.lux },
+            { label: t('metricTemp'), weight: '20%', score: healthMetrics.temp },
+            { label: t('metricHumidity'), weight: '15%', score: healthMetrics.humidity },
+            { label: t('metricPh'), weight: '10%', score: healthMetrics.ph },
           ].map((factor) => (
             <div key={factor.label}>
               <div className="flex justify-between text-sm mb-1.5">
@@ -556,20 +699,20 @@ export function HealthReportView({ activePlant, sensors, healthMetrics }: Report
         </div>
       </div>
 
-      {/* 24h / 7d Trend Chart */}
+      {/* 24h / 7d / Monthly / Yearly Trend Chart */}
       <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/40 bg-white dark:bg-[#121A16] p-6">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div>
-            <h3 className="font-bold text-lg">Health &amp; Moisture Trend</h3>
-            {hoveredIdx !== null && (
+            <h3 className="font-bold text-lg">{t('trendChartTitle')}</h3>
+            {hoveredIdx !== null && trendPoints[hoveredIdx] && (
               <p className="text-xs font-mono text-[#10B981] mt-0.5 tabular-nums">
-                {trendPoints[hoveredIdx].label} · Health {trendPoints[hoveredIdx].health}/100 · Moisture{' '}
+                {trendPoints[hoveredIdx].label} · {t('healthIndexLabel')} {trendPoints[hoveredIdx].health}/100 · {t('metricMoisture')}{' '}
                 {trendPoints[hoveredIdx].moisture}%
               </p>
             )}
           </div>
-          <div className="no-print inline-flex p-1 rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-[#F4F8F6] dark:bg-[#0A0F0D]">
-            {(['24h', '7d'] as const).map((r) => (
+          <div className="no-print inline-flex flex-wrap p-1 rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-[#F4F8F6] dark:bg-[#0A0F0D]">
+            {(['24h', '7d', 'monthly', 'yearly'] as const).map((r) => (
               <button
                 key={r}
                 onClick={() => setChartRange(r)}
@@ -577,19 +720,19 @@ export function HealthReportView({ activePlant, sensors, healthMetrics }: Report
                   chartRange === r ? 'bg-[#10B981] text-slate-950' : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
-                {r.toUpperCase()}
+                {periodLabel(r)}
               </button>
             ))}
           </div>
         </div>
 
         <div className="w-full overflow-x-auto">
-          <svg viewBox="0 0 640 200" className="w-full min-w-[460px] h-52 cursor-crosshair">
+          <svg viewBox="0 0 660 200" className="w-full min-w-[460px] h-52 cursor-crosshair">
             {[25, 50, 75, 100].map((v) => {
               const y = 170 - v * 1.4;
               return (
                 <g key={v}>
-                  <line x1="40" y1={y} x2="620" y2={y} stroke="rgba(16,185,129,0.14)" strokeDasharray="4 4" />
+                  <line x1="40" y1={y} x2="640" y2={y} stroke="rgba(16,185,129,0.14)" strokeDasharray="4 4" />
                   <text x="8" y={y + 4} fill="#64748b" fontSize="10" className="font-mono">
                     {v}
                   </text>
@@ -600,17 +743,17 @@ export function HealthReportView({ activePlant, sensors, healthMetrics }: Report
               fill="none"
               stroke="#10B981"
               strokeWidth="3"
-              points={trendPoints.map((pt, i) => `${60 + i * 90},${170 - pt.health * 1.4}`).join(' ')}
+              points={trendPoints.map((pt, i) => `${60 + i * step},${170 - pt.health * 1.4}`).join(' ')}
             />
             <polyline
               fill="none"
               stroke="#06b6d4"
               strokeWidth="2.5"
               strokeDasharray="5 3"
-              points={trendPoints.map((pt, i) => `${60 + i * 90},${170 - pt.moisture * 1.4}`).join(' ')}
+              points={trendPoints.map((pt, i) => `${60 + i * step},${170 - pt.moisture * 1.4}`).join(' ')}
             />
             {trendPoints.map((pt, i) => {
-              const x = 60 + i * 90;
+              const x = 60 + i * step;
               return (
                 <g
                   key={pt.label}
@@ -627,8 +770,8 @@ export function HealthReportView({ activePlant, sensors, healthMetrics }: Report
                   />
                   <circle cx={x} cy={170 - pt.health * 1.4} r={hoveredIdx === i ? 6 : 4} fill="#10B981" />
                   <circle cx={x} cy={170 - pt.moisture * 1.4} r={hoveredIdx === i ? 5.5 : 3.5} fill="#06b6d4" />
-                  <rect x={x - 30} y="15" width="60" height="165" fill="transparent" />
-                  <text x={x} y="192" textAnchor="middle" fill="#94a3b8" fontSize="11">
+                  <rect x={x - 20} y="15" width="40" height="165" fill="transparent" />
+                  <text x={x} y="192" textAnchor="middle" fill="#94a3b8" fontSize="10.5">
                     {pt.label}
                   </text>
                 </g>
@@ -639,10 +782,10 @@ export function HealthReportView({ activePlant, sensors, healthMetrics }: Report
 
         <div className="flex gap-6 text-xs mt-2 text-slate-600 dark:text-slate-400">
           <span className="flex items-center gap-2">
-            <span className="w-3 h-0.5 bg-[#10B981] inline-block" /> Health Index
+            <span className="w-3 h-0.5 bg-[#10B981] inline-block" /> {t('healthIndexLabel')}
           </span>
           <span className="flex items-center gap-2">
-            <span className="w-3 h-0.5 bg-cyan-500 inline-block" /> Soil Moisture (%)
+            <span className="w-3 h-0.5 bg-cyan-500 inline-block" /> {t('metricMoisture')} (%)
           </span>
         </div>
       </div>
@@ -651,27 +794,48 @@ export function HealthReportView({ activePlant, sensors, healthMetrics }: Report
 }
 
 interface AssistantViewProps {
+  authToken: string;
+  onSessionExpired: (reason?: string) => void;
   activePlant: PlantProfile;
   sensors: SensorReadings;
   healthScore: number;
   currentLang: LanguageOption;
   issueLabels: string[];
+  t: TranslateFn;
 }
 
 export function PlantCareAssistantView({
+  authToken,
+  onSessionExpired,
   activePlant,
   sensors,
   healthScore,
   currentLang,
   issueLabels,
+  t,
 }: AssistantViewProps) {
+  const welcomeText = t('welcomeBotMsg', {
+    plant: activePlant.name,
+    score: healthScore,
+    lang: currentLang.name,
+  });
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 'welcome-msg',
       sender: 'bot',
-      text: `Hello! I am monitoring ${activePlant.name} (${healthScore}/100 health). Ask about yellow leaves, watering schedule, sunlight, or soil pH in ${currentLang.name}.`,
+      text: welcomeText,
     },
   ]);
+
+  useEffect(() => {
+    setMessages((prev) => {
+      if (prev.length === 1 && prev[0].id === 'welcome-msg') {
+        return [{ id: 'welcome-msg', sender: 'bot', text: welcomeText }];
+      }
+      return prev;
+    });
+  }, [welcomeText]);
+
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [isListening, setIsListening] = useState(false);
@@ -701,7 +865,10 @@ export function PlantCareAssistantView({
     try {
       const response = await fetch('/api/assistant', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
         body: JSON.stringify({
           message: clean,
           plant: activePlant,
@@ -713,6 +880,10 @@ export function PlantCareAssistantView({
         }),
       });
       const data = await response.json();
+      if (response.status === 401) {
+        onSessionExpired(data.error || 'Your session has expired.');
+        return;
+      }
       if (!response.ok) {
         throw new Error(data.error || 'Assistant request failed.');
       }
@@ -781,10 +952,10 @@ export function PlantCareAssistantView({
             <Bot className="w-6 h-6" />
           </div>
           <div>
-            <h2 className="font-bold text-lg">Plant Care Assistant</h2>
+            <h2 className="font-bold text-lg">{t('assistantTitle')}</h2>
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              {activePlant.name} · Health <span className="font-mono tabular-nums">{healthScore}/100</span> · Moisture{' '}
-              <span className="font-mono tabular-nums">{sensors.moisture.toFixed(0)}%</span> · Voice: {currentLang.name}
+              {activePlant.name} · {t('plantHealth')} <span className="font-mono tabular-nums">{healthScore}/100</span> · {t('idealMoisture')}{' '}
+              <span className="font-mono tabular-nums">{sensors.moisture.toFixed(0)}%</span> · {t('voiceLabel')}: {currentLang.name}
             </p>
           </div>
         </div>
@@ -792,7 +963,7 @@ export function PlantCareAssistantView({
           onClick={() => lastBotMsg && speakText(lastBotMsg.text)}
           className="px-3.5 py-2 rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-[#F4F8F6] dark:bg-[#0A0F0D] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
         >
-          <Volume2 className="w-4 h-4 text-[#10B981]" /> Speak Reply
+          <Volume2 className="w-4 h-4 text-[#10B981]" /> {t('speakReply')}
         </button>
       </div>
 
@@ -804,10 +975,10 @@ export function PlantCareAssistantView({
 
       <div className="flex flex-wrap gap-2">
         {[
-          'Why are leaves turning yellow?',
-          'How often should I water?',
-          'Is sunlight intensity right?',
-          'How do I balance soil pH & EC?',
+          t('chipYellowLeaves'),
+          t('chipWaterOften'),
+          t('chipSunlight'),
+          t('chipPhEc'),
         ].map((chip) => (
           <button
             key={chip}
@@ -839,7 +1010,8 @@ export function PlantCareAssistantView({
           {loading && (
             <div className="flex justify-start">
               <div className="rounded-xl px-4 py-2.5 text-sm border border-emerald-100 dark:border-emerald-900/40 bg-[#F4F8F6] dark:bg-[#0A0F0D] flex items-center gap-2 text-slate-500">
-                <Loader2 className="w-4 h-4 animate-spin text-[#10B981]" /> Analyzing {activePlant.name} telemetry...
+                <Loader2 className="w-4 h-4 animate-spin text-[#10B981]" />{' '}
+                {t('analyzingTelemetry', { plant: activePlant.name })}
               </div>
             </div>
           )}
@@ -869,7 +1041,7 @@ export function PlantCareAssistantView({
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Ask about yellow leaves, watering, pH, or sunlight..."
+            placeholder={t('askPlaceholder')}
             className="flex-1 px-3.5 py-2 rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-[#F4F8F6] dark:bg-[#0A0F0D] text-sm focus:outline-none focus:border-[#10B981]"
           />
           <button
@@ -877,7 +1049,7 @@ export function PlantCareAssistantView({
             disabled={loading}
             className="px-4 py-2 rounded-lg bg-[#10B981] hover:bg-emerald-600 disabled:opacity-60 text-slate-950 font-semibold text-sm flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
-            <Send className="w-4 h-4" /> Ask
+            <Send className="w-4 h-4" /> {t('askBtn')}
           </button>
         </form>
       </div>
@@ -885,7 +1057,7 @@ export function PlantCareAssistantView({
   );
 }
 
-export function LearnToGrowView() {
+export function LearnToGrowView({ t }: { t: TranslateFn }) {
   const [quizAnswers, setQuizAnswers] = useState<Record<number, number>>({});
   const [quizSubmitted, setQuizSubmitted] = useState(false);
 
@@ -896,10 +1068,10 @@ export function LearnToGrowView() {
       <div>
         <h2 className="text-2xl font-bold tracking-tight flex items-center gap-2">
           <BookOpen className="w-6 h-6 text-[#10B981]" />
-          Learn to Grow — 9th Grade Plant Science
+          {t('learnTitle')}
         </h2>
         <p className="text-sm text-slate-600 dark:text-slate-400">
-          Understand the biology and physics behind smart agriculture, then test your mastery.
+          {t('learnDesc')}
         </p>
       </div>
 
@@ -920,11 +1092,11 @@ export function LearnToGrowView() {
         <div className="flex items-center justify-between">
           <h3 className="text-lg font-bold flex items-center gap-2">
             <Award className="w-5 h-5 text-amber-500 dark:text-amber-400" />
-            9th Grade Botany Quiz
+            {t('quizTitle')}
           </h3>
           {quizSubmitted && (
             <span className="text-sm font-bold font-mono tabular-nums text-[#10B981]">
-              Score: {score} / {QUIZ_QUESTIONS.length}
+              {t('scoreLabel')}: {score} / {QUIZ_QUESTIONS.length}
             </span>
           )}
         </div>
@@ -973,7 +1145,7 @@ export function LearnToGrowView() {
               onClick={() => setQuizSubmitted(true)}
               className="px-5 py-2.5 rounded-lg bg-[#10B981] hover:bg-emerald-600 text-slate-950 font-semibold text-sm cursor-pointer"
             >
-              Submit Quiz
+              {t('submitQuiz')}
             </button>
           ) : (
             <button
@@ -983,7 +1155,7 @@ export function LearnToGrowView() {
               }}
               className="px-5 py-2.5 rounded-lg border border-emerald-200 dark:border-emerald-900/50 text-sm font-semibold cursor-pointer"
             >
-              Retry Quiz
+              {t('retryQuiz')}
             </button>
           )}
         </div>
@@ -992,105 +1164,173 @@ export function LearnToGrowView() {
   );
 }
 
-interface AboutProjectViewProps {
+interface StudentInnovatorsViewProps {
   students: string[];
-  onReshuffle: () => void;
+  t: TranslateFn;
 }
 
-export function AboutProjectView({ students, onReshuffle }: AboutProjectViewProps) {
+export function StudentInnovatorsView({ students, t }: StudentInnovatorsViewProps) {
   return (
     <div className="space-y-6">
       <section className="rounded-xl border border-emerald-200 dark:border-emerald-900/40 bg-white dark:bg-[#121A16] p-6">
-        <p className="text-xs font-semibold uppercase tracking-wider text-[#10B981]">Our Green Mission</p>
-        <h2 className="text-2xl font-bold mt-1">AGROSMART V2.5 — Smart Plant Requirement Detection System</h2>
-        <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-slate-400 max-w-3xl">
-          AGROSMART connects affordable microcontroller sensor arrays (ESP32 and Arduino UNO) with multilingual plant intelligence so students, home gardeners, and small-scale growers across India can diagnose crop stress early, conserve freshwater through precision pulse irrigation, and learn botanical science hands-on.
+        <p className="text-xs font-semibold uppercase tracking-wider text-[#10B981]">
+          {INSPIRATIONAL_MENTORS.school}
+        </p>
+        <h2 className="text-2xl font-bold mt-1 flex items-center gap-2.5">
+          <Users className="w-6 h-6 text-[#10B981]" />
+          {t('innovatorsTitle')}
+        </h2>
+        <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
+          {t('innovatorsDesc')}
         </p>
       </section>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {/* Student Innovators (Auto-shuffled on startup) */}
-        <section className="rounded-xl border border-emerald-200 dark:border-emerald-900/40 bg-white dark:bg-[#121A16] p-6 flex flex-col justify-between gap-4">
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="font-bold text-lg flex items-center gap-2">
-                <Users className="w-5 h-5 text-[#10B981]" />
-                Student Innovators
-              </h3>
-              <button
-                onClick={onReshuffle}
-                className="px-3 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-[#F4F8F6] dark:bg-[#0A0F0D] hover:border-[#10B981] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-              >
-                <RefreshCw className="w-3.5 h-3.5 text-[#10B981]" /> Shuffle Order
-              </button>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        {students.map((name, idx) => (
+          <article
+            key={name}
+            className="rounded-xl border border-emerald-200 dark:border-emerald-900/40 bg-white dark:bg-[#121A16] p-5 flex items-center justify-between gap-4"
+          >
+            <div className="flex items-center gap-3.5">
+              <div className="w-10 h-10 rounded-lg bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center font-mono font-bold tabular-nums text-[#10B981]">
+                {idx + 1}
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">{name}</h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">{t('studentCreatorRole')}</p>
+              </div>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Team order shuffles automatically each time the application starts.
-            </p>
+          </article>
+        ))}
+      </div>
 
-            <ol className="mt-4 divide-y divide-emerald-100 dark:divide-emerald-900/40 text-sm">
-              {students.map((name, idx) => (
-                <li key={name} className="py-2.5 flex items-center justify-between">
-                  <span className="font-semibold text-slate-900 dark:text-slate-100">
-                    <span className="font-mono tabular-nums text-[#10B981] mr-2.5">{idx + 1}.</span>
-                    {name}
-                  </span>
-                  <span className="text-xs text-slate-500 dark:text-slate-400">Co-Creator</span>
-                </li>
-              ))}
-            </ol>
-          </div>
-        </section>
+      {/* Guided & Inspired By */}
+      <section className="rounded-xl border border-emerald-200 dark:border-emerald-900/40 bg-white dark:bg-[#121A16] p-6 space-y-5">
+        <div>
+          <h3 className="text-xl font-bold tracking-tight">{t('guidedInspiredBy')}</h3>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+            {t('guidedDesc', { school: INSPIRATIONAL_MENTORS.school })}
+          </p>
+        </div>
 
-        {/* Principal & Inspirational Teachers */}
-        <section className="rounded-xl border border-emerald-200 dark:border-emerald-900/40 bg-white dark:bg-[#121A16] p-6 space-y-4">
-          <div>
-            <h3 className="font-bold text-lg flex items-center gap-2">
-              <Award className="w-5 h-5 text-amber-500 dark:text-amber-400" />
-              Inspiration &amp; Mentorship
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Guided and inspired by our school leadership and faculty mentors.
-            </p>
-          </div>
+        {/* Featured Principal Card */}
+        <div className="rounded-xl border border-emerald-500/40 bg-emerald-50/70 dark:bg-[#0D1E17] p-5 space-y-1.5">
+          <p className="text-xs font-semibold text-[#10B981]">{t('principalLabel')}</p>
+          <p className="text-lg font-bold text-slate-900 dark:text-white">
+            {INSPIRATIONAL_MENTORS.principal}
+          </p>
+          <p className="text-sm text-slate-600 dark:text-slate-300">
+            {INSPIRATIONAL_MENTORS.principalNote}
+          </p>
+        </div>
 
-          <div className="divide-y divide-emerald-100 dark:divide-emerald-900/40 text-sm">
-            <div className="py-3">
-              <p className="text-xs font-semibold uppercase tracking-wider text-[#10B981]">Principal</p>
-              <p className="text-base font-bold mt-0.5 text-slate-900 dark:text-slate-100">
-                {INSPIRATIONAL_MENTORS.principal}
+        {/* 3-Column Teachers Grid */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {INSPIRATIONAL_MENTORS.teachers.map((teacher) => (
+            <div
+              key={teacher}
+              className="rounded-xl border border-emerald-200 dark:border-emerald-900/40 bg-[#F4F8F6] dark:bg-[#0A0F0D] p-5 space-y-1.5"
+            >
+              <p className="text-base font-bold text-slate-900 dark:text-white">{teacher}</p>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                {INSPIRATIONAL_MENTORS.teacherNote}
               </p>
             </div>
-            <div className="py-3">
-              <p className="text-xs font-semibold uppercase tracking-wider text-[#10B981]">Inspirational Teachers</p>
-              <ul className="mt-2 space-y-1.5">
-                {INSPIRATIONAL_MENTORS.teachers.map((teacher) => (
-                  <li key={teacher} className="font-medium text-slate-800 dark:text-slate-200">
-                    {teacher}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </div>
-        </section>
+          ))}
+        </div>
+      </section>
+
+      <ReviewContactCard t={t} />
+    </div>
+  );
+}
+
+function ReviewContactCard({ t }: { t: TranslateFn }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(REVIEW_EMAIL);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  return (
+    <section className="rounded-xl border border-emerald-500/35 bg-emerald-50/70 dark:bg-[#0D1E17] p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="space-y-1">
+        <p className="text-xs font-semibold uppercase tracking-wider text-[#10B981] flex items-center gap-1.5">
+          <Mail className="w-3.5 h-3.5" /> {t('reviewSectionTag')}
+        </p>
+        <h3 className="text-base font-bold text-slate-900 dark:text-white">
+          {t('reviewSectionTitle')}
+        </h3>
+        <p className="text-xs text-slate-600 dark:text-slate-300">
+          {t('reviewDesc')}{' '}
+          <a
+            href={`mailto:${REVIEW_EMAIL}?subject=${encodeURIComponent('AGROSMART V2.5 Project Review & Feedback')}`}
+            className="font-mono font-semibold text-emerald-700 dark:text-emerald-300 underline underline-offset-2"
+          >
+            {REVIEW_EMAIL}
+          </a>
+        </p>
       </div>
+      <div className="flex flex-wrap gap-2 shrink-0">
+        <a
+          href={`mailto:${REVIEW_EMAIL}?subject=${encodeURIComponent('AGROSMART V2.5 Project Review & Feedback')}`}
+          className="px-4 py-2 rounded-lg bg-[#10B981] hover:bg-emerald-600 text-slate-950 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap"
+        >
+          <Mail className="w-3.5 h-3.5" /> {t('sendReviewEmail')}
+        </a>
+        <button
+          type="button"
+          onClick={() => void handleCopy()}
+          className="px-3.5 py-2 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-[#121A16] hover:border-[#10B981] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+        >
+          {copied ? (
+            <>
+              <Check className="w-3.5 h-3.5 text-[#10B981]" /> {t('copied')}
+            </>
+          ) : (
+            <>
+              <Copy className="w-3.5 h-3.5" /> {t('copyEmail')}
+            </>
+          )}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+export function AboutProjectView({ t }: { t: TranslateFn }) {
+  return (
+    <div className="space-y-6">
+      <section className="rounded-xl border border-emerald-200 dark:border-emerald-900/40 bg-white dark:bg-[#121A16] p-6">
+        <p className="text-xs font-semibold uppercase tracking-wider text-[#10B981]">{t('ourGreenMission')}</p>
+        <h2 className="text-2xl font-bold mt-1">{t('aboutTitle')}</h2>
+        <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-slate-400 max-w-3xl">
+          {t('aboutDesc')}
+        </p>
+      </section>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {[
           {
             icon: Cpu,
-            title: 'Edge Sensor Hardware',
-            desc: 'Integrates capacitive soil moisture, DHT22 climate, BH1750 Lux, and Soil pH/EC probes over Web Bluetooth BLE UART.',
+            title: t('aboutCard1Title'),
+            desc: t('aboutCard1Desc'),
           },
           {
             icon: Globe,
-            title: '22 Indian Languages',
-            desc: 'Inclusive interface and speech-enabled Plant Care Assistant supporting English and all 22 Scheduled Languages of India.',
+            title: t('aboutCard2Title'),
+            desc: t('aboutCard2Desc'),
           },
           {
             icon: Users,
-            title: 'Project Team & STEM Focus',
-            desc: 'Created by student innovators for sustainable agriculture education, precision micro-farming, and science exhibitions.',
+            title: t('aboutCard3Title'),
+            desc: t('aboutCard3Desc'),
           },
         ].map((card) => {
           const Icon = card.icon;
@@ -1106,6 +1346,8 @@ export function AboutProjectView({ students, onReshuffle }: AboutProjectViewProp
           );
         })}
       </div>
+
+      <ReviewContactCard t={t} />
     </div>
   );
 }

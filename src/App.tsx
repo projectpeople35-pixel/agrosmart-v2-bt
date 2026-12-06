@@ -23,17 +23,27 @@ import {
   CheckCircle2,
   AlertTriangle,
   Sliders,
-  RotateCcw,
   Zap,
   Globe,
   Thermometer,
   Wind,
   FlaskConical,
   Check,
+  Smartphone,
+  Users,
+  User,
+  ShoppingBag,
+  Loader2,
+  Coins,
+  Sparkles,
+  Award,
+  Bell,
+  BellRing,
+  Power,
+  Square,
 } from 'lucide-react';
 import {
   INITIAL_PLANTS,
-  INSPIRATIONAL_MENTORS,
   LANGUAGES,
   PLANT_CATEGORIES,
   formatTime,
@@ -41,17 +51,48 @@ import {
   scoreParameter,
   shuffleTeamMembers,
 } from './data/agrosmart';
+import {
+  EN_UI_STRINGS,
+  PRELOADED_TRANSLATIONS,
+  formatUiString,
+  type UiTranslationKey,
+} from './data/translations';
 import type {
+  AgroCardState,
+  AuthSessionState,
   BleDevice,
   BleGattCharacteristic,
   DiagnosticItem,
+  EnrolledPlantRecord,
+  PlantActionCategory,
+  PlantActionEntry,
   PlantCategory,
+  PlantNotificationItem,
   PlantProfile,
+  SavedHealthReport,
   SensorReadings,
   TerminalLogEntry,
+  TranslationMap,
   WaterSourceKey,
   WebBluetoothNavigator,
 } from './types/agrosmart';
+import { AppLogo } from './components/AppLogo';
+import { ProfileView } from './components/ProfileView';
+import { RecentPlantActionsCard } from './components/RecentPlantActionsCard';
+import {
+  NotificationsView,
+  SharedBtTerminalStrip,
+  type BrowserNotifPermission,
+} from './components/NotificationsView';
+import { createReportSnapshotPayload } from './utils/pdfReport';
+import {
+  AuthStartingPage,
+  PhoneManagementView,
+  PostLoginSetupScreen,
+  WelcomeTransitionScreen,
+} from './components/AuthAndPhoneViews';
+import { StudentSimulationLabView } from './components/SimulationView';
+import { SensorsCatalogView } from './components/SensorsCatalogView';
 import { AddCustomPlantModal, HardwareWiringModal } from './components/WiringAndPlantModals';
 import {
   AboutProjectView,
@@ -60,18 +101,43 @@ import {
   IrrigationView,
   LearnToGrowView,
   PlantCareAssistantView,
+  StudentInnovatorsView,
 } from './components/SecondaryViews';
 
 type NavTabId =
   | 'dashboard'
+  | 'notifications'
   | 'plants'
   | 'detector'
+  | 'simulation'
   | 'irrigation'
   | 'terminal'
+  | 'sensors'
   | 'report'
   | 'assistant'
   | 'learn'
+  | 'innovators'
+  | 'profile'
+  | 'phones'
   | 'about';
+
+function getOrCreateHardwareDeviceId(): string {
+  const key = 'agrosmart_hw_device_id';
+  try {
+    const existing = window.localStorage.getItem(key);
+    if (existing && existing.trim().length >= 8) {
+      return existing;
+    }
+    const generated =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `dev-${crypto.randomUUID()}`
+        : `dev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    window.localStorage.setItem(key, generated);
+    return generated;
+  } catch {
+    return `dev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+}
 
 const NORDIC_UART_SERVICE = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
 const NORDIC_UART_TX = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
@@ -80,6 +146,20 @@ const HM10_SERVICE = '0000ffe0-0000-1000-8000-00805f9b34fb';
 const HM10_CHAR = '0000ffe1-0000-1000-8000-00805f9b34fb';
 
 export default function App() {
+  const [hardwareDeviceId] = useState<string>(getOrCreateHardwareDeviceId);
+  const [hasRegisteredAccount, setHasRegisteredAccount] = useState(false);
+  const [authSession, setAuthSession] = useState<AuthSessionState | null>(null);
+  const [pendingPostLoginSetup, setPendingPostLoginSetup] = useState(false);
+  const [pendingWelcomeSplash, setPendingWelcomeSplash] = useState(false);
+  const [userProfileImage, setUserProfileImage] = useState<string | null>(null);
+  const [savedReports, setSavedReports] = useState<SavedHealthReport[]>([]);
+  const [agroCardState, setAgroCardState] = useState<AgroCardState | null>(null);
+  const [agroCardNotice, setAgroCardNotice] = useState('');
+  const [agroCardError, setAgroCardError] = useState('');
+  const [enrollingPlantId, setEnrollingPlantId] = useState<string | null>(null);
+  const [loggingGrowthId, setLoggingGrowthId] = useState<string | null>(null);
+  const [sessionNotice, setSessionNotice] = useState('');
+
   const [darkMode, setDarkMode] = useState(true);
   const [activeTab, setActiveTab] = useState<NavTabId>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -87,6 +167,9 @@ export default function App() {
   const [showAddPlantModal, setShowAddPlantModal] = useState(false);
 
   const [langCode, setLangCode] = useState('en-IN');
+  const [uiStrings, setUiStrings] = useState<Partial<TranslationMap>>({});
+  const [translatingUi, setTranslatingUi] = useState(false);
+  const activeLangRef = useRef('en-IN');
   const [appMode, setAppMode] = useState<'demo' | 'live'>('demo');
 
   const [plants, setPlants] = useState<PlantProfile[]>(INITIAL_PLANTS);
@@ -104,7 +187,6 @@ export default function App() {
     ec: 1.8,
   });
 
-  const [simEnabled, setSimEnabled] = useState(false);
   const [simSensors, setSimSensors] = useState<SensorReadings>({
     moisture: 64,
     temp: 24.2,
@@ -129,14 +211,56 @@ export default function App() {
     { id: 'rx-init', time: formatTime(), dir: 'RX', text: 'MOIST:64,TEMP:24.2,HUM:62,LUX:36558,PH:6.5,EC:1.8' },
   ]);
 
+  const [notifications, setNotifications] = useState<PlantNotificationItem[]>([]);
+  const [notifPermission, setNotifPermission] = useState<BrowserNotifPermission>(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      return 'unsupported';
+    }
+    return window.Notification.permission;
+  });
+  const [notifBannerDismissed, setNotifBannerDismissed] = useState(false);
+  const [recentPlantActions, setRecentPlantActions] = useState<PlantActionEntry[]>([]);
+
   const bleDeviceRef = useRef<BleDevice | null>(null);
   const bleWriteCharRef = useRef<BleGattCharacteristic | null>(null);
   const rxBufferRef = useRef('');
+  const lastAlertEmitRef = useRef<Record<string, number>>({});
+  const actionsUserIdRef = useRef<string | null>(null);
 
   // Sync dark mode class on <html>
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
+
+  const t = useCallback(
+    (key: UiTranslationKey, vars?: Record<string, string | number>) => {
+      const template = uiStrings[key] || EN_UI_STRINGS[key];
+      return formatUiString(template, vars);
+    },
+    [uiStrings]
+  );
+
+  const translateCategory = useCallback(
+    (cat: PlantCategory) => {
+      switch (cat) {
+        case 'All':
+          return t('catAll');
+        case 'Vegetable':
+          return t('catVegetable');
+        case 'Herb':
+          return t('catHerb');
+        case 'Flowering':
+          return t('catFlowering');
+        case 'Indoor Foliage':
+          return t('catIndoorFoliage');
+        case 'Medicinal':
+          return t('catMedicinal');
+        case 'Succulent':
+          return t('catSucculent');
+      }
+    },
+    [t]
+  );
 
   const currentLang = useMemo(
     () => LANGUAGES.find((l) => l.code === langCode) || LANGUAGES[0],
@@ -148,7 +272,536 @@ export default function App() {
     [plants, selectedPlantId]
   );
 
-  const effectiveSensors = activeTab === 'detector' && simEnabled ? simSensors : sensors;
+  const handleSessionExpired = useCallback((reason?: string) => {
+    setAuthSession(null);
+    setPendingPostLoginSetup(false);
+    setPendingWelcomeSplash(false);
+    setSavedReports([]);
+    setAgroCardState(null);
+    setPlants(INITIAL_PLANTS);
+    setHasRegisteredAccount(true);
+    setSessionNotice(reason || 'This mobile session was ended or removed by your Main Mobile.');
+  }, []);
+
+  // Check if one-time registration has already been completed
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/status')
+      .then((res) => res.json())
+      .then((data) => {
+        if (active && typeof data?.hasRegisteredAccount === 'boolean') {
+          setHasRegisteredAccount(data.hasRegisteredAccount);
+        }
+      })
+      .catch(() => {
+        // Ignore network errors during initial status check
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const refreshDevices = useCallback(async () => {
+    if (!authSession) return;
+    const response = await fetch('/api/auth/me', {
+      headers: { Authorization: `Bearer ${authSession.token}` },
+    });
+    const data = await response.json();
+    if (response.status === 401) {
+      handleSessionExpired(data.error);
+      return;
+    }
+    if (!response.ok) {
+      throw new Error(data.error || 'Failed to load connected devices.');
+    }
+    setAuthSession((prev) =>
+      prev
+        ? {
+            ...prev,
+            user: data.user,
+            currentDevice: data.currentDevice,
+            devices: data.devices,
+          }
+        : null
+    );
+  }, [authSession, handleSessionExpired]);
+
+  const removeOtherDevice = useCallback(
+    async (targetDeviceId: string) => {
+      if (!authSession) return;
+      const response = await fetch(`/api/devices/${encodeURIComponent(targetDeviceId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authSession.token}` },
+      });
+      const data = await response.json();
+      if (response.status === 401) {
+        handleSessionExpired(data.error);
+        return;
+      }
+      if (!response.ok) {
+        throw new Error(data.error || 'Unable to remove mobile.');
+      }
+      setAuthSession((prev) => (prev ? { ...prev, devices: data.devices } : null));
+    },
+    [authSession, handleSessionExpired]
+  );
+
+  const handleLogout = useCallback(async () => {
+    if (!authSession) return;
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authSession.token}` },
+      });
+    } finally {
+      setAuthSession(null);
+      setPendingPostLoginSetup(false);
+      setPendingWelcomeSplash(false);
+      setSavedReports([]);
+      setHasRegisteredAccount(true);
+      setSessionNotice('Signed out from this mobile.');
+    }
+  }, [authSession]);
+
+  const mergeEnrolledPlantsIntoCatalog = useCallback((enrolled: EnrolledPlantRecord[]) => {
+    const initialIds = new Set(INITIAL_PLANTS.map((p) => p.id));
+    const customList = enrolled
+      .map((e) => e.plant)
+      .filter((p) => !initialIds.has(p.id));
+    setPlants([...customList, ...INITIAL_PLANTS]);
+  }, []);
+
+  const persistRecentActions = useCallback((userId: string | undefined, list: PlantActionEntry[]) => {
+    if (!userId) return;
+    try {
+      window.localStorage.setItem(`agrosmart_recent_actions_v1_${userId}`, JSON.stringify(list));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  const recordPlantAction = useCallback(
+    (entry: {
+      id?: string;
+      plantId: string;
+      plantName: string;
+      category: PlantActionCategory;
+      title: string;
+      detail: string;
+      timestamp?: number;
+      time?: string;
+    }) => {
+      const ts = entry.timestamp ?? Date.now();
+      const nextItem: PlantActionEntry = {
+        id: entry.id ?? `act-${ts}-${Math.random().toString(36).slice(2, 7)}`,
+        plantId: entry.plantId,
+        plantName: entry.plantName,
+        category: entry.category,
+        title: entry.title,
+        detail: entry.detail,
+        time: entry.time ?? formatTime(new Date(ts)),
+        timestamp: ts,
+      };
+      setRecentPlantActions((prev) => {
+        if (entry.id && prev.some((item) => item.id === entry.id)) {
+          return prev;
+        }
+        const updated = [nextItem, ...prev]
+          .sort((a, b) => b.timestamp - a.timestamp)
+          .slice(0, 50);
+        persistRecentActions(actionsUserIdRef.current ?? undefined, updated);
+        return updated;
+      });
+    },
+    [persistRecentActions]
+  );
+
+  const clearRecentPlantActions = useCallback(() => {
+    const userId = authSession?.user.id;
+    setRecentPlantActions([]);
+    if (userId) {
+      try {
+        window.localStorage.setItem(`agrosmart_recent_actions_v1_${userId}`, JSON.stringify([]));
+        window.localStorage.setItem(`agrosmart_recent_actions_cleared_${userId}`, String(Date.now()));
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }, [authSession?.user.id]);
+
+  // Load saved PDF reports, recent plant actions & AgroCard state whenever session changes
+  useEffect(() => {
+    if (!authSession?.token) {
+      actionsUserIdRef.current = null;
+      setSavedReports([]);
+      setAgroCardState(null);
+      setPlants(INITIAL_PLANTS);
+      setRecentPlantActions([]);
+      return;
+    }
+    const userId = authSession.user.id;
+    actionsUserIdRef.current = userId;
+    let clearedAt = 0;
+    try {
+      const clearedRaw = window.localStorage.getItem(`agrosmart_recent_actions_cleared_${userId}`);
+      if (clearedRaw) clearedAt = Number(clearedRaw) || 0;
+      const savedRaw = window.localStorage.getItem(`agrosmart_recent_actions_v1_${userId}`);
+      if (savedRaw) {
+        const parsed = JSON.parse(savedRaw) as unknown;
+        if (Array.isArray(parsed)) {
+          setRecentPlantActions(parsed as PlantActionEntry[]);
+        }
+      } else {
+        setRecentPlantActions([]);
+      }
+    } catch {
+      setRecentPlantActions([]);
+    }
+
+    let active = true;
+    fetch('/api/reports', {
+      headers: { Authorization: `Bearer ${authSession.token}` },
+    })
+      .then(async (res) => {
+        const data = await res.json();
+        if (res.status === 401) {
+          if (active) handleSessionExpired(data?.error);
+          return;
+        }
+        if (active && res.ok && Array.isArray(data?.reports)) {
+          setSavedReports(data.reports as SavedHealthReport[]);
+        }
+      })
+      .catch(() => {
+        // Ignore transient network errors when loading reports
+      });
+
+    fetch('/api/agrocard', {
+      headers: { Authorization: `Bearer ${authSession.token}` },
+    })
+      .then(async (res) => {
+        const data = await res.json();
+        if (res.status === 401) {
+          if (active) handleSessionExpired(data?.error);
+          return;
+        }
+        if (active && res.ok && data?.agroCard) {
+          const nextState = data.agroCard as AgroCardState;
+          setAgroCardState(nextState);
+          mergeEnrolledPlantsIntoCatalog(nextState.enrolledPlants);
+          if (Array.isArray(nextState.ledger) && nextState.ledger.length > 0) {
+            setRecentPlantActions((prev) => {
+              const existingIds = new Set(prev.map((a) => a.id));
+              const seeded: PlantActionEntry[] = [];
+              for (const tx of nextState.ledger) {
+                const ledgerActionId = `ledger-${tx.id}`;
+                const ts = Date.parse(tx.createdAt) || Date.now();
+                if (ts <= clearedAt || existingIds.has(ledgerActionId)) continue;
+                seeded.push({
+                  id: ledgerActionId,
+                  plantId: tx.plantId,
+                  plantName: tx.plantName,
+                  category: tx.type === 'enrollment' ? 'enrollment' : 'growth',
+                  title:
+                    tx.type === 'enrollment'
+                      ? `Enrolled ${tx.plantName}`
+                      : `Daily Growth Logged (${tx.plantName})`,
+                  detail:
+                    tx.type === 'enrollment'
+                      ? `Enrolled plant in garden profile (+${tx.amount} AgroCard).`
+                      : `Recorded daily plant growth (+${tx.amount} AgroCard).`,
+                  time: formatTime(new Date(ts)),
+                  timestamp: ts,
+                });
+              }
+              if (seeded.length === 0) return prev;
+              const merged = [...prev, ...seeded]
+                .sort((a, b) => b.timestamp - a.timestamp)
+                .slice(0, 50);
+              persistRecentActions(userId, merged);
+              return merged;
+            });
+          }
+        }
+      })
+      .catch(() => {
+        // Ignore transient network errors when loading AgroCard
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [authSession?.token, authSession?.user.id, handleSessionExpired, mergeEnrolledPlantsIntoCatalog, persistRecentActions]);
+
+  const handleEnrollPlant = useCallback(
+    async (plant: PlantProfile, isCustomPlant = false) => {
+      if (!authSession) return;
+      setAgroCardError('');
+      setAgroCardNotice('');
+      const response = await fetch('/api/plants/enroll', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authSession.token}`,
+        },
+        body: JSON.stringify({ plant }),
+      });
+      const data = await response.json();
+      if (response.status === 401) {
+        handleSessionExpired(data?.error);
+        throw new Error(data?.error || 'Session expired.');
+      }
+      if (!response.ok) {
+        throw new Error(data?.error || 'Unable to enroll plant.');
+      }
+      if (data?.agroCard) {
+        const nextState = data.agroCard as AgroCardState;
+        setAgroCardState(nextState);
+        mergeEnrolledPlantsIntoCatalog(nextState.enrolledPlants);
+      }
+      setAgroCardNotice(t('agroCardEnrolledNotice', { plant: plant.name }));
+      recordPlantAction({
+        plantId: plant.id,
+        plantName: plant.name,
+        category: 'enrollment',
+        title: isCustomPlant ? `Added & Enrolled ${plant.name}` : `Enrolled ${plant.name}`,
+        detail: isCustomPlant
+          ? `Added custom profile (${plant.scientific}) and earned +20 AgroCard.`
+          : `Enrolled plant into monthly garden tracking (+20 AgroCard).`,
+      });
+    },
+    [authSession, handleSessionExpired, mergeEnrolledPlantsIntoCatalog, recordPlantAction, t]
+  );
+
+  const handleLogPlantGrowth = useCallback(
+    async (enrolledPlantId?: string) => {
+      if (!authSession) return;
+      setAgroCardError('');
+      setAgroCardNotice('');
+      const response = await fetch('/api/agrocard/growth', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authSession.token}`,
+        },
+        body: JSON.stringify(enrolledPlantId ? { enrolledPlantId } : {}),
+      });
+      const data = await response.json();
+      if (response.status === 401) {
+        handleSessionExpired(data?.error);
+        return;
+      }
+      if (!response.ok) {
+        setAgroCardError(data?.error || 'Failed to record daily growth.');
+        return;
+      }
+      if (data?.agroCard) {
+        setAgroCardState(data.agroCard as AgroCardState);
+      }
+      if (typeof data?.amountCredited === 'number' && data.amountCredited > 0) {
+        setAgroCardNotice(t('agroCardGrowthNotice', { amount: data.amountCredited }));
+        const matched = enrolledPlantId
+          ? agroCardState?.enrolledPlants.find((ep) => ep.id === enrolledPlantId)?.plant
+          : undefined;
+        recordPlantAction({
+          plantId: matched?.id ?? 'all-enrolled',
+          plantName: matched?.name ?? 'Enrolled Plants',
+          category: 'growth',
+          title: matched ? `Growth Recorded (${matched.name})` : 'Daily Growth Recorded',
+          detail: `Logged daily plant growth and credited +${data.amountCredited} AgroCard.`,
+        });
+      }
+    },
+    [authSession, handleSessionExpired, agroCardState?.enrolledPlants, recordPlantAction, t]
+  );
+
+  const handleSaveProfilePatch = useCallback(
+    async (patch: { profileImage?: string | null; preferredLang?: string }) => {
+      if (!authSession) return;
+      const response = await fetch('/api/auth/profile', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authSession.token}`,
+        },
+        body: JSON.stringify(patch),
+      });
+      const data = await response.json();
+      if (response.status === 401) {
+        handleSessionExpired(data?.error);
+        return;
+      }
+      if (!response.ok) {
+        throw new Error(data?.error || 'Failed to save profile settings.');
+      }
+      if (patch.profileImage !== undefined) {
+        setUserProfileImage(data.user?.profileImage ?? null);
+      }
+      setAuthSession((prev) => (prev ? { ...prev, user: data.user } : null));
+    },
+    [authSession, handleSessionExpired]
+  );
+
+  const handleChangePhoneNumber = useCallback(
+    async (currentPassword: string, newPhone: string) => {
+      if (!authSession) return;
+      const response = await fetch('/api/auth/phone', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authSession.token}`,
+        },
+        body: JSON.stringify({ currentPassword, newPhone }),
+      });
+      const data = await response.json();
+      if (response.status === 401) {
+        handleSessionExpired(data?.error);
+        throw new Error(data?.error || 'Session expired.');
+      }
+      if (!response.ok) {
+        throw new Error(data?.error || 'Failed to update phone number.');
+      }
+      setAuthSession((prev) => (prev ? { ...prev, user: data.user } : null));
+    },
+    [authSession, handleSessionExpired]
+  );
+
+  const handleSaveReport = useCallback(
+    async (payload: ReturnType<typeof createReportSnapshotPayload>): Promise<SavedHealthReport | null> => {
+      if (!authSession) return null;
+      try {
+        const response = await fetch('/api/reports', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authSession.token}`,
+          },
+          body: JSON.stringify(payload),
+        });
+        const data = await response.json();
+        if (response.status === 401) {
+          handleSessionExpired(data?.error);
+          return null;
+        }
+        if (response.ok && Array.isArray(data?.reports)) {
+          setSavedReports(data.reports as SavedHealthReport[]);
+          recordPlantAction({
+            plantId: activePlant.id,
+            plantName: payload.plantName,
+            category: 'report',
+            title: `Saved ${payload.period.toUpperCase()} Health Report`,
+            detail: `Health Index ${payload.healthScore}/100 (Grade ${payload.grade}) saved & downloaded as PDF.`,
+          });
+          return (data.report as SavedHealthReport) ?? null;
+        }
+      } catch {
+        // Fallback so PDF download still completes even if offline
+      }
+      return null;
+    },
+    [authSession, handleSessionExpired, activePlant.id, recordPlantAction]
+  );
+
+  const handleDeleteReport = useCallback(
+    async (reportId: string) => {
+      if (!authSession) return;
+      const response = await fetch(`/api/reports/${encodeURIComponent(reportId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authSession.token}` },
+      });
+      const data = await response.json();
+      if (response.status === 401) {
+        handleSessionExpired(data?.error);
+        return;
+      }
+      if (response.ok && Array.isArray(data?.reports)) {
+        setSavedReports(data.reports as SavedHealthReport[]);
+      }
+    },
+    [authSession, handleSessionExpired]
+  );
+
+  // Periodically verify this mobile is still authorized (e.g., if Main Mobile removed it)
+  useEffect(() => {
+    if (!authSession) return;
+    const timer = setInterval(() => {
+      void refreshDevices();
+    }, 12000);
+    return () => clearInterval(timer);
+  }, [authSession, refreshDevices]);
+
+  const handleChangeLanguage = useCallback(
+    async (nextCode: string) => {
+      setLangCode(nextCode);
+      activeLangRef.current = nextCode;
+
+      if (authSession?.token) {
+        void handleSaveProfilePatch({ preferredLang: nextCode }).catch(() => {
+          // Non-blocking language persistence
+        });
+      }
+
+      if (nextCode === 'en-IN') {
+        setUiStrings({});
+        setTranslatingUi(false);
+        return;
+      }
+
+    const preloaded = PRELOADED_TRANSLATIONS[nextCode] || {};
+    let cachedStrings: Partial<TranslationMap> = {};
+    try {
+      const raw = window.localStorage.getItem(`agrosmart_ui_i18n_v1_${nextCode}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          cachedStrings = parsed as Partial<TranslationMap>;
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    const mergedImmediate = { ...preloaded, ...cachedStrings };
+    setUiStrings(mergedImmediate);
+
+    const requiredKeys = Object.keys(EN_UI_STRINGS);
+    const hasAllKeys = requiredKeys.every(
+      (k) => typeof mergedImmediate[k] === 'string' && mergedImmediate[k]!.trim().length > 0
+    );
+    if (hasAllKeys) {
+      setTranslatingUi(false);
+      return;
+    }
+
+    setTranslatingUi(true);
+    try {
+      const response = await fetch('/api/translate-ui', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ langCode: nextCode, strings: EN_UI_STRINGS }),
+      });
+      if (!response.ok) return;
+      const data = await response.json();
+      if (activeLangRef.current !== nextCode) return;
+      if (data?.translations && typeof data.translations === 'object') {
+        const finalMap = { ...(data.translations as TranslationMap), ...preloaded };
+        setUiStrings(finalMap);
+        try {
+          window.localStorage.setItem(`agrosmart_ui_i18n_v1_${nextCode}`, JSON.stringify(finalMap));
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+    } catch {
+      // Fallback safely to preloaded / English strings
+    } finally {
+      if (activeLangRef.current === nextCode) {
+        setTranslatingUi(false);
+      }
+    }
+  }, [authSession?.token, handleSaveProfilePatch]);
+
+  const effectiveSensors = activeTab === 'simulation' ? simSensors : sensors;
 
   const healthMetrics = useMemo(() => {
     const moisture = scoreParameter(effectiveSensors.moisture, activePlant.moisture);
@@ -167,63 +820,63 @@ export default function App() {
     const checks = [
       {
         key: 'moisture' as const,
-        label: 'Soil Moisture',
+        label: t('metricMoisture'),
         value: `${effectiveSensors.moisture.toFixed(1)}%`,
         target: `${activePlant.moisture[0]}–${activePlant.moisture[1]}%`,
         low: effectiveSensors.moisture < activePlant.moisture[0],
         high: effectiveSensors.moisture > activePlant.moisture[1],
-        lowTip: `Soil is too dry for ${activePlant.name}. Trigger a 15s Smart Water Pulse or inspect drip line.`,
-        highTip: 'Over-saturation detected. Pause watering and verify container drainage holes.',
+        lowTip: t('lowTipMoisture', { plant: activePlant.name }),
+        highTip: t('highTipMoisture'),
       },
       {
         key: 'temp' as const,
-        label: 'Temperature',
+        label: t('metricTemp'),
         value: `${effectiveSensors.temp.toFixed(1)}°C`,
         target: `${activePlant.temp[0]}–${activePlant.temp[1]}°C`,
         low: effectiveSensors.temp < activePlant.temp[0],
         high: effectiveSensors.temp > activePlant.temp[1],
-        lowTip: 'Ambient temperature is below optimal range. Shield plant from cold drafts.',
-        highTip: 'Heat stress risk. Provide afternoon shade cloth and increase airflow.',
+        lowTip: t('lowTipTemp'),
+        highTip: t('highTipTemp'),
       },
       {
         key: 'humidity' as const,
-        label: 'Air Humidity',
+        label: t('metricHumidity'),
         value: `${effectiveSensors.humidity.toFixed(0)}%`,
         target: `${activePlant.humidity[0]}–${activePlant.humidity[1]}%`,
         low: effectiveSensors.humidity < activePlant.humidity[0],
         high: effectiveSensors.humidity > activePlant.humidity[1],
-        lowTip: 'Air is dry. Mist foliage lightly in the morning or add a pebble water tray.',
-        highTip: 'High humidity increases fungal risk. Increase spacing and air circulation.',
+        lowTip: t('lowTipHumidity'),
+        highTip: t('highTipHumidity'),
       },
       {
         key: 'lux' as const,
-        label: 'Sunlight Intensity',
+        label: t('metricLux'),
         value: `${Math.round(effectiveSensors.lux).toLocaleString()} Lux`,
         target: `${activePlant.lux[0].toLocaleString()}–${activePlant.lux[1].toLocaleString()} Lux`,
         low: effectiveSensors.lux < activePlant.lux[0],
         high: effectiveSensors.lux > activePlant.lux[1],
-        lowTip: 'Light level is below target for photosynthesis. Move to a brighter spot or enable grow light.',
-        highTip: 'Intense sunlight may scorch leaves. Filter harsh midday sun with 30% shade netting.',
+        lowTip: t('lowTipLux'),
+        highTip: t('highTipLux'),
       },
       {
         key: 'ph' as const,
-        label: 'Soil pH',
+        label: t('metricPh'),
         value: effectiveSensors.ph.toFixed(1),
         target: `${activePlant.ph[0]}–${activePlant.ph[1]}`,
         low: effectiveSensors.ph < activePlant.ph[0],
         high: effectiveSensors.ph > activePlant.ph[1],
-        lowTip: 'Acidic soil restricts calcium and magnesium uptake. Amend gradually with garden lime.',
-        highTip: 'Alkaline soil blocks iron uptake (leaf yellowing). Add organic compost or elemental sulfur.',
+        lowTip: t('lowTipPh'),
+        highTip: t('highTipPh'),
       },
       {
         key: 'ec' as const,
-        label: 'Soil EC',
+        label: t('metricEc'),
         value: `${effectiveSensors.ec.toFixed(1)} mS/cm`,
         target: `${activePlant.ec[0]}–${activePlant.ec[1]} mS/cm`,
         low: effectiveSensors.ec < activePlant.ec[0],
         high: effectiveSensors.ec > activePlant.ec[1],
-        lowTip: 'Low nutrient conductivity. Feed balanced organic NPK or vermicompost tea.',
-        highTip: 'Excess dissolved salts detected. Flush root zone gently with Rainwater (45 PPM).',
+        lowTip: t('lowTipEc'),
+        highTip: t('highTipEc'),
       },
     ];
 
@@ -232,10 +885,14 @@ export default function App() {
       return {
         ...c,
         ok,
-        advice: c.low ? c.lowTip : c.high ? c.highTip : `${c.label} is within optimal ${activePlant.name} range.`,
+        advice: c.low
+          ? c.lowTip
+          : c.high
+          ? c.highTip
+          : t('optimalRangeMsg', { metric: c.label, plant: activePlant.name }),
       };
     });
-  }, [effectiveSensors, activePlant]);
+  }, [effectiveSensors, activePlant, t]);
 
   const issueList = diagnostics.filter((d) => !d.ok);
   const overallNormal = issueList.length === 0;
@@ -246,6 +903,89 @@ export default function App() {
       { id: `${Date.now()}-${Math.random()}`, time: formatTime(), dir, text },
     ]);
   }, []);
+
+  const pushPlantNotification = useCallback(
+    (
+      item: Omit<PlantNotificationItem, 'id' | 'time' | 'createdAt' | 'read'>,
+      forceNotify = false
+    ) => {
+      const nowMs = Date.now();
+      if (!forceNotify && item.dedupKey) {
+        const lastMs = lastAlertEmitRef.current[item.dedupKey] ?? 0;
+        if (nowMs - lastMs < 90000) {
+          return;
+        }
+        lastAlertEmitRef.current[item.dedupKey] = nowMs;
+      }
+
+      const entry: PlantNotificationItem = {
+        ...item,
+        id: `${nowMs}-${Math.random().toString(36).slice(2, 7)}`,
+        time: formatTime(),
+        createdAt: nowMs,
+        read: false,
+      };
+      setNotifications((prev) => [entry, ...prev].slice(0, 40));
+
+      if (
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        window.Notification.permission === 'granted'
+      ) {
+        try {
+          new window.Notification(entry.title, {
+            body: entry.message,
+            tag: item.dedupKey || entry.id,
+          });
+        } catch {
+          // Ignore browser Notification exceptions inside restricted frames
+        }
+      }
+    },
+    []
+  );
+
+  const requestNotificationPermission = useCallback(async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setNotifPermission('unsupported');
+      return;
+    }
+    try {
+      const result = await window.Notification.requestPermission();
+      setNotifPermission(result);
+      setNotifBannerDismissed(true);
+      if (result === 'granted') {
+        try {
+          new window.Notification('AGROSMART V2.5', {
+            body: `${activePlant.name} plant alerts are now enabled.`,
+            tag: 'agrosmart-permission-granted',
+          });
+        } catch {
+          // Ignore sandboxed frame restrictions
+        }
+      }
+    } catch {
+      setNotifPermission('denied');
+    }
+  }, [activePlant.name]);
+
+  const selectMonitoredPlant = useCallback(
+    (plantId: string, sourceLabel: string) => {
+      const nextPlant = plants.find((p) => p.id === plantId);
+      if (!nextPlant) return;
+      if (nextPlant.id !== selectedPlantId) {
+        setSelectedPlantId(nextPlant.id);
+        recordPlantAction({
+          plantId: nextPlant.id,
+          plantName: nextPlant.name,
+          category: 'monitoring',
+          title: `Switched Monitoring to ${nextPlant.name}`,
+          detail: `Active targets calibrated for ${nextPlant.scientific} (${sourceLabel}).`,
+        });
+      }
+    },
+    [plants, selectedPlantId, recordPlantAction]
+  );
 
   const parseSensorLine = useCallback(
     (line: string) => {
@@ -258,7 +998,8 @@ export default function App() {
         const [rawKey, rawVal] = part.split(':');
         if (!rawKey || rawVal === undefined) return;
         const key = rawKey.trim().toUpperCase();
-        const num = parseFloat(rawVal.trim());
+        const valText = rawVal.trim();
+        const num = parseFloat(valText);
         if (!Number.isNaN(num)) {
           if (key === 'MOIST') update.moisture = Math.min(100, Math.max(0, num));
           if (key === 'TEMP') update.temp = num;
@@ -266,9 +1007,26 @@ export default function App() {
           if (key === 'LUX') update.lux = Math.max(0, num);
           if (key === 'PH') update.ph = Math.min(14, Math.max(0, num));
           if (key === 'EC') update.ec = Math.max(0, num);
+          if (key === 'RESERVOIR') setReservoirLiters(Math.min(200, Math.max(0, num)));
         }
         if (key === 'PUMP') {
-          setPumpActive(rawVal.trim().toUpperCase() === 'ON');
+          const isOn = valText.toUpperCase() === 'ON' || valText === '1';
+          setPumpActive(isOn);
+          if (!isOn) setPulseSecondsLeft(0);
+        }
+        if (key === 'MODE') {
+          const modeUpper = valText.toUpperCase();
+          if (modeUpper === 'AUTO') setIrrigationMode('auto');
+          if (modeUpper === 'MANUAL') setIrrigationMode('manual');
+        }
+        if (key === 'PLANT') {
+          const targetLower = valText.toLowerCase();
+          const matchedPlant = plants.find(
+            (p) => p.id.toLowerCase() === targetLower || p.name.toLowerCase() === targetLower
+          );
+          if (matchedPlant) {
+            selectMonitoredPlant(matchedPlant.id, 'Bluetooth sensor frame');
+          }
         }
       });
 
@@ -276,7 +1034,7 @@ export default function App() {
         setSensors((prev) => ({ ...prev, ...update }));
       }
     },
-    [appendLog]
+    [appendLog, plants, selectMonitoredPlant]
   );
 
   const sendBluetoothCommand = useCallback(
@@ -296,13 +1054,14 @@ export default function App() {
         setTimeout(() => {
           if (clean === 'STATUS') {
             parseSensorLine(
-              `MOIST:${sensors.moisture},TEMP:${sensors.temp},HUM:${sensors.humidity},LUX:${sensors.lux},PH:${sensors.ph},EC:${sensors.ec}`
+              `PLANT:${activePlant.name},MOIST:${sensors.moisture},TEMP:${sensors.temp},HUM:${sensors.humidity},LUX:${sensors.lux},PH:${sensors.ph},EC:${sensors.ec},PUMP:${pumpActive ? 'ON' : 'OFF'}`
             );
           } else if (clean === 'PUMP_ON') {
             setPumpActive(true);
             appendLog('RX', 'ACK:PUMP_ON,RELAY:HIGH');
           } else if (clean === 'PUMP_OFF') {
             setPumpActive(false);
+            setPulseSecondsLeft(0);
             appendLog('RX', 'ACK:PUMP_OFF,RELAY:LOW');
           } else if (clean === 'AUTO') {
             setIrrigationMode('auto');
@@ -316,8 +1075,80 @@ export default function App() {
         }, 200);
       }
     },
-    [appendLog, appMode, parseSensorLine, sensors]
+    [appendLog, appMode, parseSensorLine, sensors, activePlant.name, pumpActive]
   );
+
+  const handlePumpOn = useCallback(() => {
+    if (reservoirLiters < 1) {
+      appendLog('ERR', 'Reservoir empty. Refill tank before turning Pump ON.');
+      pushPlantNotification(
+        {
+          dedupKey: 'reservoir-empty',
+          plantId: activePlant.id,
+          plantName: activePlant.name,
+          metricKey: 'reservoir',
+          severity: 'critical',
+          title: t('reservoirTank'),
+          message: `${activePlant.name} needs water, but the reservoir tank is empty (${reservoirLiters.toFixed(1)} L).`,
+          actionType: 'refill_tank',
+        },
+        true
+      );
+      return;
+    }
+    setPumpActive(true);
+    void sendBluetoothCommand('PUMP_ON');
+    recordPlantAction({
+      plantId: activePlant.id,
+      plantName: activePlant.name,
+      category: 'irrigation',
+      title: 'Irrigation Pump Turned ON',
+      detail: `Started water flow for ${activePlant.name} (Soil moisture ${sensors.moisture.toFixed(1)}%).`,
+    });
+  }, [reservoirLiters, appendLog, pushPlantNotification, activePlant.id, activePlant.name, t, sendBluetoothCommand, recordPlantAction, sensors.moisture]);
+
+  const handlePumpOff = useCallback(() => {
+    setPumpActive(false);
+    setPulseSecondsLeft(0);
+    void sendBluetoothCommand('PUMP_OFF');
+    recordPlantAction({
+      plantId: activePlant.id,
+      plantName: activePlant.name,
+      category: 'irrigation',
+      title: 'Irrigation Pump Turned OFF',
+      detail: `Stopped water supply for ${activePlant.name} (Soil moisture ${sensors.moisture.toFixed(1)}%).`,
+    });
+  }, [sendBluetoothCommand, recordPlantAction, activePlant.id, activePlant.name, sensors.moisture]);
+
+  const triggerWaterPulse = useCallback(() => {
+    if (reservoirLiters < 2) {
+      appendLog('ERR', 'Reservoir too low. Refill tank before pumping.');
+      pushPlantNotification(
+        {
+          dedupKey: 'reservoir-low-pulse',
+          plantId: activePlant.id,
+          plantName: activePlant.name,
+          metricKey: 'reservoir',
+          severity: 'critical',
+          title: t('reservoirTank'),
+          message: `Water tank too low (${reservoirLiters.toFixed(1)} L). Refill tank before watering ${activePlant.name}.`,
+          actionType: 'refill_tank',
+        },
+        true
+      );
+      return;
+    }
+    setPumpActive(true);
+    setPulseSecondsLeft(15);
+    void sendBluetoothCommand('PUMP_ON');
+    recordPlantAction({
+      plantId: activePlant.id,
+      plantName: activePlant.name,
+      category: 'irrigation',
+      title: '15s Smart Water Pulse Started',
+      detail: `Triggered precision irrigation pulse for ${activePlant.name} (Soil moisture ${sensors.moisture.toFixed(1)}%).`,
+    });
+  }, [reservoirLiters, appendLog, pushPlantNotification, activePlant.id, activePlant.name, t, sendBluetoothCommand, recordPlantAction, sensors.moisture]);
 
   // Demo Mode gentle telemetry drift around selected plant profile
   useEffect(() => {
@@ -344,34 +1175,36 @@ export default function App() {
     return () => clearInterval(interval);
   }, [appMode, btStatus, activePlant]);
 
-  // 15s Smart Water Pulse countdown
+  // Active Pump Engine: works whenever Pump ON or Smart Water Pulse is active in both Auto & Manual modes
   useEffect(() => {
-    if (pulseSecondsLeft <= 0) return;
-    const timer = setTimeout(() => {
-      const next = pulseSecondsLeft - 1;
-      setPulseSecondsLeft(next);
-      setReservoirLiters((liters) => Math.max(0, Number((liters - 0.15).toFixed(1))));
+    if (!pumpActive) return;
+    const timer = setInterval(() => {
+      setReservoirLiters((liters) => {
+        const nextLiters = Math.max(0, Number((liters - 0.15).toFixed(1)));
+        if (nextLiters <= 0) {
+          setPumpActive(false);
+          setPulseSecondsLeft(0);
+          appendLog('ERR', 'Reservoir empty. Pump stopped automatically.');
+          void sendBluetoothCommand('PUMP_OFF');
+        }
+        return nextLiters;
+      });
       if (appMode === 'demo') {
         setSensors((s) => ({ ...s, moisture: Math.min(95, Number((s.moisture + 0.4).toFixed(1))) }));
       }
-      if (next === 0) {
-        setPumpActive(false);
-        setLitersSaved((saved) => Number((saved + 1.8).toFixed(1)));
-        void sendBluetoothCommand('PUMP_OFF');
-      }
+      setLitersSaved((saved) => Number((saved + 0.12).toFixed(1)));
+      setPulseSecondsLeft((sec) => {
+        if (sec <= 0) return 0;
+        const next = sec - 1;
+        if (next === 0) {
+          setPumpActive(false);
+          void sendBluetoothCommand('PUMP_OFF');
+        }
+        return next;
+      });
     }, 1000);
-    return () => clearTimeout(timer);
-  }, [pulseSecondsLeft, appMode, sendBluetoothCommand]);
-
-  const triggerWaterPulse = useCallback(() => {
-    if (reservoirLiters < 2) {
-      appendLog('ERR', 'Reservoir too low. Refill tank before pumping.');
-      return;
-    }
-    setPumpActive(true);
-    setPulseSecondsLeft(15);
-    void sendBluetoothCommand('PUMP_ON');
-  }, [reservoirLiters, appendLog, sendBluetoothCommand]);
+    return () => clearInterval(timer);
+  }, [pumpActive, appMode, appendLog, sendBluetoothCommand]);
 
   // Auto-irrigation trigger when moisture drops below plant minimum
   useEffect(() => {
@@ -381,13 +1214,105 @@ export default function App() {
     }
   }, [sensors.moisture, irrigationMode, activePlant, pumpActive, reservoirLiters, pulseSecondsLeft, triggerWaterPulse]);
 
+  const emitPlantNeedNotifications = useCallback(
+    (forceNotify = false) => {
+      const needMap: Record<keyof SensorReadings, { low: string; high: string }> = {
+        moisture: { low: 'water', high: 'less water (drainage check)' },
+        lux: { low: 'more sunlight', high: 'shade protection' },
+        temp: { low: 'warmer temperature', high: 'cooling / shade' },
+        humidity: { low: 'more humidity', high: 'better airflow' },
+        ph: { low: 'pH increase (garden lime)', high: 'pH balance (compost/sulfur)' },
+        ec: { low: 'nutrients / fertilizer', high: 'freshwater salt flush' },
+      };
+
+      diagnostics.forEach((d) => {
+        if (d.ok) return;
+        const needText = d.low ? needMap[d.key].low : needMap[d.key].high;
+        const actionType: PlantNotificationItem['actionType'] =
+          d.key === 'moisture' && d.low
+            ? 'pump_on'
+            : d.key === 'moisture' && d.high
+            ? 'open_irrigation'
+            : 'open_detector';
+        pushPlantNotification(
+          {
+            dedupKey: `${activePlant.id}:${d.key}:${d.low ? 'low' : 'high'}`,
+            plantId: activePlant.id,
+            plantName: activePlant.name,
+            metricKey: d.key,
+            severity: d.key === 'moisture' && d.low ? 'critical' : 'warning',
+            title: t('plantWantsPrefix', { plant: activePlant.name, need: needText }),
+            message: `${d.label}: ${d.value} (${t('targetLabel')}: ${d.target}). ${d.advice}`,
+            actionType,
+          },
+          forceNotify
+        );
+      });
+
+      if (reservoirLiters < 15) {
+        pushPlantNotification(
+          {
+            dedupKey: `reservoir-low:${activePlant.id}`,
+            plantId: activePlant.id,
+            plantName: activePlant.name,
+            metricKey: 'reservoir',
+            severity: reservoirLiters < 5 ? 'critical' : 'warning',
+            title: t('reservoirTank'),
+            message: `Water reservoir is down to ${reservoirLiters.toFixed(1)} L. Refill soon for ${activePlant.name}.`,
+            actionType: 'refill_tank',
+          },
+          forceNotify
+        );
+      }
+    },
+    [diagnostics, activePlant.id, activePlant.name, reservoirLiters, pushPlantNotification, t]
+  );
+
+  // Automatically alert in the Notification Section whenever plant needs something
+  useEffect(() => {
+    if (!authSession || pendingPostLoginSetup || pendingWelcomeSplash) return;
+    emitPlantNeedNotifications(false);
+  }, [authSession, pendingPostLoginSetup, pendingWelcomeSplash, emitPlantNeedNotifications]);
+
+  const handleNotificationAction = useCallback(
+    (item: PlantNotificationItem) => {
+      if (item.actionType === 'pump_on') {
+        handlePumpOn();
+        setActiveTab('irrigation');
+      } else if (item.actionType === 'refill_tank') {
+        setReservoirLiters(200);
+        recordPlantAction({
+          plantId: activePlant.id,
+          plantName: activePlant.name,
+          category: 'irrigation',
+          title: 'Refilled Water Reservoir (200 L)',
+          detail: `Refilled tank from notification alert for ${activePlant.name}.`,
+        });
+        setActiveTab('irrigation');
+      } else if (item.actionType === 'open_irrigation') {
+        setActiveTab('irrigation');
+      } else {
+        setActiveTab('detector');
+      }
+    },
+    [handlePumpOn, recordPlantAction, activePlant.id, activePlant.name]
+  );
+
   const disconnectBluetooth = () => {
+    const prevName = btDeviceName || 'Bluetooth Device';
     if (bleDeviceRef.current?.gatt?.connected) {
       bleDeviceRef.current.gatt.disconnect();
     }
     setBtStatus('disconnected');
     setBtDeviceName('');
     bleWriteCharRef.current = null;
+    recordPlantAction({
+      plantId: activePlant.id,
+      plantName: activePlant.name,
+      category: 'bluetooth',
+      title: 'Bluetooth Disconnected',
+      detail: `Disconnected ${prevName} from ${activePlant.name} telemetry.`,
+    });
   };
 
   const connectBluetooth = async () => {
@@ -447,10 +1372,18 @@ export default function App() {
         lines.forEach(parseSensorLine);
       });
 
-      setBtDeviceName(device.name || 'ESP32 / HC-06');
+      const connectedName = device.name || 'ESP32 / HC-06';
+      setBtDeviceName(connectedName);
       setBtStatus('connected');
       setAppMode('live');
       appendLog('SYS', `Connected to ${device.name || 'BLE Module'}. Streaming live telemetry.`);
+      recordPlantAction({
+        plantId: activePlant.id,
+        plantName: activePlant.name,
+        category: 'bluetooth',
+        title: `Bluetooth Connected (${connectedName})`,
+        detail: `Streaming live sensor telemetry for ${activePlant.name}.`,
+      });
     } catch (err) {
       setBtStatus('disconnected');
       appendLog('ERR', `Bluetooth connection cancelled or failed: ${err instanceof Error ? err.message : 'Unknown error'}`);
@@ -481,6 +1414,8 @@ export default function App() {
     });
   }, [plants, plantCategory, plantSearch]);
 
+  const unreadNotifCount = notifications.filter((n) => !n.read).length;
+
   const navItems: Array<{
     id: NavTabId;
     label: string;
@@ -488,32 +1423,62 @@ export default function App() {
     badge?: string;
     badgeCls?: string;
   }> = [
-    { id: 'dashboard', label: 'Home Dashboard', icon: LayoutDashboard },
-    { id: 'plants', label: 'Select Your Plant', icon: Leaf },
     {
-      id: 'detector',
-      label: 'Requirement Detector',
-      icon: Activity,
-      badge: 'CORE',
+      id: 'profile',
+      label: t('navProfile'),
+      icon: User,
+      badge: savedReports.length > 0 ? String(savedReports.length) : undefined,
       badgeCls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30',
     },
+    { id: 'dashboard', label: t('navDashboard'), icon: LayoutDashboard },
+    {
+      id: 'notifications',
+      label: t('navNotifications'),
+      icon: BellRing,
+      badge: unreadNotifCount > 0 ? String(unreadNotifCount) : undefined,
+      badgeCls: 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/35',
+    },
+    { id: 'plants', label: t('navPlants'), icon: Leaf },
+    {
+      id: 'detector',
+      label: t('navDetector'),
+      icon: Activity,
+      badge: t('badgeCore'),
+      badgeCls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30',
+    },
+    { id: 'simulation', label: t('navSimulation'), icon: Sliders },
     {
       id: 'irrigation',
-      label: 'Water Supply & Irrigation',
+      label: t('navIrrigation'),
       icon: Droplets,
-      badge: 'NEW',
+      badge: t('badgeNew'),
       badgeCls: 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-400 border border-cyan-500/30',
     },
-    { id: 'terminal', label: 'Sensor & BT Terminal', icon: Terminal },
-    { id: 'report', label: 'Plant Health Report', icon: FileBarChart2 },
-    { id: 'assistant', label: 'Plant Care Assistant', icon: Bot },
-    { id: 'learn', label: 'Learn to Grow', icon: GraduationCap },
-    { id: 'about', label: 'About Our Project', icon: Info },
+    { id: 'terminal', label: t('navTerminal'), icon: Terminal },
+    {
+      id: 'sensors',
+      label: t('navSensors'),
+      icon: ShoppingBag,
+      badge: t('badgeNew'),
+      badgeCls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30',
+    },
+    { id: 'report', label: t('navReport'), icon: FileBarChart2 },
+    { id: 'assistant', label: t('navAssistant'), icon: Bot },
+    { id: 'learn', label: t('navLearn'), icon: GraduationCap },
+    { id: 'innovators', label: t('navInnovators'), icon: Users },
+    {
+      id: 'phones',
+      label: t('navPhones'),
+      icon: Smartphone,
+      badge: `${authSession?.devices.length ?? 0}/3`,
+      badgeCls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30',
+    },
+    { id: 'about', label: t('navAbout'), icon: Info },
   ];
 
   const metricCards = [
     {
-      label: 'Soil Moisture',
+      label: t('metricMoisture'),
       value: `${effectiveSensors.moisture.toFixed(1)}%`,
       target: `${activePlant.moisture[0]}–${activePlant.moisture[1]}%`,
       score: healthMetrics.moisture,
@@ -521,7 +1486,7 @@ export default function App() {
       iconColor: 'text-emerald-600 dark:text-emerald-400',
     },
     {
-      label: 'Temperature',
+      label: t('metricTemp'),
       value: `${effectiveSensors.temp.toFixed(1)}°C`,
       target: `${activePlant.temp[0]}–${activePlant.temp[1]}°C`,
       score: healthMetrics.temp,
@@ -529,7 +1494,7 @@ export default function App() {
       iconColor: 'text-amber-600 dark:text-amber-400',
     },
     {
-      label: 'Air Humidity',
+      label: t('metricHumidity'),
       value: `${effectiveSensors.humidity.toFixed(0)}%`,
       target: `${activePlant.humidity[0]}–${activePlant.humidity[1]}%`,
       score: healthMetrics.humidity,
@@ -537,7 +1502,7 @@ export default function App() {
       iconColor: 'text-cyan-600 dark:text-cyan-400',
     },
     {
-      label: 'Sunlight Intensity',
+      label: t('metricLux'),
       value: `${Math.round(effectiveSensors.lux).toLocaleString()} Lux`,
       target: `${(activePlant.lux[0] / 1000).toFixed(0)}k–${(activePlant.lux[1] / 1000).toFixed(0)}k Lux`,
       score: healthMetrics.lux,
@@ -545,7 +1510,7 @@ export default function App() {
       iconColor: 'text-yellow-600 dark:text-yellow-400',
     },
     {
-      label: 'Soil pH',
+      label: t('metricPh'),
       value: effectiveSensors.ph.toFixed(1),
       target: `${activePlant.ph[0]}–${activePlant.ph[1]}`,
       score: healthMetrics.ph,
@@ -553,7 +1518,7 @@ export default function App() {
       iconColor: 'text-purple-600 dark:text-purple-400',
     },
     {
-      label: 'Soil EC',
+      label: t('metricEc'),
       value: `${effectiveSensors.ec.toFixed(1)} mS/cm`,
       target: `${activePlant.ec[0]}–${activePlant.ec[1]} mS/cm`,
       score: healthMetrics.ec,
@@ -561,6 +1526,75 @@ export default function App() {
       iconColor: 'text-teal-600 dark:text-teal-400',
     },
   ];
+
+  if (!authSession) {
+    return (
+      <AuthStartingPage
+        deviceId={hardwareDeviceId}
+        initialHasAccount={hasRegisteredAccount}
+        sessionNotice={sessionNotice}
+        langCode={langCode}
+        onChangeLanguage={(code) => void handleChangeLanguage(code)}
+        t={t}
+        onAuthenticated={(session) => {
+          setShuffledStudents((prev) => shuffleTeamMembers(undefined, prev));
+          setAuthSession(session);
+          setUserProfileImage(session.user.profileImage ?? null);
+          if (session.user.preferredLang && session.user.preferredLang !== langCode) {
+            void handleChangeLanguage(session.user.preferredLang);
+          }
+          setPendingPostLoginSetup(true);
+          setPendingWelcomeSplash(false);
+          setHasRegisteredAccount(true);
+          setSessionNotice('');
+          setActiveTab('dashboard');
+        }}
+      />
+    );
+  }
+
+  if (pendingPostLoginSetup) {
+    return (
+      <PostLoginSetupScreen
+        userName={authSession.user.name}
+        langCode={langCode}
+        onChangeLanguage={(code) => void handleChangeLanguage(code)}
+        translating={translatingUi}
+        userImage={userProfileImage}
+        onChangeUserImage={(img) => {
+          setUserProfileImage(img);
+          void handleSaveProfilePatch({ profileImage: img }).catch(() => {
+            // Non-blocking profile photo sync
+          });
+        }}
+        t={t}
+        onProceed={() => {
+          void handleSaveProfilePatch({
+            preferredLang: langCode,
+            profileImage: userProfileImage,
+          }).catch(() => {
+            // Non-blocking sync
+          });
+          setPendingPostLoginSetup(false);
+          setPendingWelcomeSplash(true);
+        }}
+      />
+    );
+  }
+
+  if (pendingWelcomeSplash) {
+    return (
+      <WelcomeTransitionScreen
+        userName={authSession.user.name}
+        userImage={userProfileImage}
+        t={t}
+        onComplete={() => {
+          setPendingWelcomeSplash(false);
+          setActiveTab('dashboard');
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen flex bg-[#F4F8F6] dark:bg-[#0A0F0D] text-slate-900 dark:text-slate-100 transition-colors duration-200">
@@ -581,15 +1615,13 @@ export default function App() {
       >
         <div className="p-5 border-b border-emerald-100 dark:border-emerald-900/40 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-[#10B981]">
-              <Sprout className="w-6 h-6" />
-            </div>
+            <AppLogo sizeClass="w-10 h-10" />
             <div>
               <div className="font-bold tracking-tight text-base whitespace-nowrap">
                 AGROSMART <span className="text-[#10B981]">V2.5</span>
               </div>
               <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
-                <CheckCircle2 className="w-3 h-3" /> Installed App
+                <CheckCircle2 className="w-3 h-3" /> {t('installedApp')}
               </span>
             </div>
           </div>
@@ -605,7 +1637,7 @@ export default function App() {
         {/* Real-time Plant Health Progress */}
         <div className="mx-4 mt-4 p-4 rounded-xl border border-emerald-200 dark:border-emerald-900/40 bg-[#F4F8F6] dark:bg-[#121A16]">
           <div className="flex items-center justify-between text-xs font-semibold mb-2">
-            <span className="text-slate-600 dark:text-slate-400">Plant Health</span>
+            <span className="text-slate-600 dark:text-slate-400">{t('plantHealth')}</span>
             <span className="text-[#10B981] font-mono tabular-nums">{healthMetrics.total} / 100</span>
           </div>
           <div className="w-full h-2.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 overflow-hidden">
@@ -629,6 +1661,9 @@ export default function App() {
               <button
                 key={item.id}
                 onClick={() => {
+                  if (item.id === 'innovators') {
+                    setShuffledStudents((prev) => shuffleTeamMembers(undefined, prev));
+                  }
                   setActiveTab(item.id);
                   setMobileMenuOpen(false);
                 }}
@@ -652,8 +1687,42 @@ export default function App() {
           })}
         </nav>
 
-        <div className="px-5 py-3.5 border-t border-emerald-100 dark:border-emerald-900/40 text-xs text-slate-500 dark:text-slate-400">
-          ESP32 &amp; Arduino UNO BLE Ready
+        <div className="px-5 py-3.5 border-t border-emerald-100 dark:border-emerald-900/40 text-xs flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('profile');
+              setMobileMenuOpen(false);
+            }}
+            className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-85 cursor-pointer"
+          >
+            {userProfileImage ? (
+              <img
+                src={userProfileImage}
+                alt={authSession.user.name}
+                className="w-8 h-8 rounded-full object-cover border border-[#10B981] shrink-0"
+              />
+            ) : (
+              <div className="w-8 h-8 rounded-full bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-[#10B981] shrink-0">
+                <User className="w-4 h-4" />
+              </div>
+            )}
+            <div className="min-w-0">
+              <p className="font-semibold text-slate-800 dark:text-slate-200 truncate">{authSession.user.name}</p>
+              <p className="text-slate-500 dark:text-slate-400 truncate">
+                {authSession.currentDevice.isMain ? t('mainMobile') : t('linkedMobile')} · {authSession.devices.length}/3
+              </p>
+            </div>
+          </button>
+          <button
+            onClick={() => {
+              setActiveTab('phones');
+              setMobileMenuOpen(false);
+            }}
+            className="text-xs font-semibold text-[#10B981] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {t('manage')}
+          </button>
         </div>
       </aside>
 
@@ -661,7 +1730,7 @@ export default function App() {
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Header Bar */}
         <header className="sticky top-0 z-30 border-b border-emerald-200 dark:border-emerald-900/40 bg-white/95 dark:bg-[#0D1411]/95 backdrop-blur px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
               onClick={() => setMobileMenuOpen(true)}
               className="lg:hidden p-2 rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-[#F4F8F6] dark:bg-[#121A16] cursor-pointer"
@@ -677,7 +1746,7 @@ export default function App() {
               </span>
               <select
                 value={selectedPlantId}
-                onChange={(e) => setSelectedPlantId(e.target.value)}
+                onChange={(e) => selectMonitoredPlant(e.target.value, 'Top monitoring selector')}
                 aria-label="Active monitored plant"
                 className="bg-transparent text-sm font-semibold focus:outline-none cursor-pointer"
               >
@@ -688,15 +1757,33 @@ export default function App() {
                 ))}
               </select>
             </div>
+
+            {/* AgroCard Balance Right Next to Monitoring (Top of Dashboard & All Sections) */}
+            <button
+              onClick={() => setActiveTab('profile')}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/15 hover:border-[#10B981] text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors"
+              title={`${t('agroCardMonthlyLabel')}: ${agroCardState?.monthlyAgroCard ?? 0} · ${t('agroCardAllTimeLabel')}: ${agroCardState?.lifetimeAgroCard ?? 0}`}
+              aria-label={`AgroCard: ${agroCardState?.monthlyAgroCard ?? 0}`}
+            >
+              <Coins className="w-4 h-4 text-[#10B981] shrink-0" />
+              <span className="text-emerald-700 dark:text-emerald-400">AgroCard:</span>
+              <span className="font-mono tabular-nums text-sm font-bold text-[#10B981]">
+                {agroCardState?.monthlyAgroCard ?? 0}
+              </span>
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {/* 22 Scheduled Languages of India + English */}
             <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-[#F4F8F6] dark:bg-[#121A16] text-xs">
-              <Globe className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
+              {translatingUi ? (
+                <Loader2 className="w-3.5 h-3.5 text-[#10B981] animate-spin shrink-0" />
+              ) : (
+                <Globe className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
+              )}
               <select
                 value={langCode}
-                onChange={(e) => setLangCode(e.target.value)}
+                onChange={(e) => void handleChangeLanguage(e.target.value)}
                 aria-label="Select Language"
                 className="bg-transparent font-medium focus:outline-none max-w-[148px] cursor-pointer"
               >
@@ -731,17 +1818,17 @@ export default function App() {
               {btStatus === 'connected' ? (
                 <>
                   <BluetoothConnected className="w-3.5 h-3.5" />
-                  <span>Connected to {btDeviceName}</span>
+                  <span>{t('connectedTo')} {btDeviceName}</span>
                 </>
               ) : btStatus === 'connecting' ? (
                 <>
                   <Bluetooth className="w-3.5 h-3.5" />
-                  <span>Connecting...</span>
+                  <span>{t('connecting')}</span>
                 </>
               ) : (
                 <>
                   <BluetoothOff className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                  <span>Connect Bluetooth</span>
+                  <span>{t('connectBluetooth')}</span>
                 </>
               )}
             </button>
@@ -755,7 +1842,49 @@ export default function App() {
                   : 'bg-cyan-500/15 border-cyan-500/40 text-cyan-700 dark:text-cyan-400'
               }`}
             >
-              {appMode === 'demo' ? 'Demo Mode' : 'Live Bluetooth'}
+              {appMode === 'demo' ? t('demoMode') : t('liveBluetooth')}
+            </button>
+
+            {/* Notification Bell Shortcut */}
+            <button
+              onClick={() => setActiveTab('notifications')}
+              className={`relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                activeTab === 'notifications'
+                  ? 'border-[#10B981] bg-[#10B981]/15 text-emerald-700 dark:text-[#10B981]'
+                  : 'border-emerald-200 dark:border-emerald-900/50 bg-[#F4F8F6] dark:bg-[#121A16] hover:border-[#10B981]'
+              }`}
+              title={t('notificationsTitle')}
+              aria-label={t('notificationsTitle')}
+            >
+              <Bell className="w-3.5 h-3.5 text-[#10B981]" />
+              {unreadNotifCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white font-mono tabular-nums text-[10px] font-bold">
+                  {unreadNotifCount}
+                </span>
+              )}
+            </button>
+
+            {/* Profile Shortcut */}
+            <button
+              onClick={() => setActiveTab('profile')}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                activeTab === 'profile'
+                  ? 'border-[#10B981] bg-[#10B981]/15 text-emerald-700 dark:text-[#10B981]'
+                  : 'border-emerald-200 dark:border-emerald-900/50 bg-[#F4F8F6] dark:bg-[#121A16] hover:border-[#10B981]'
+              }`}
+              title={t('navProfile')}
+              aria-label={t('navProfile')}
+            >
+              {userProfileImage ? (
+                <img
+                  src={userProfileImage}
+                  alt={authSession.user.name}
+                  className="w-4 h-4 rounded-full object-cover"
+                />
+              ) : (
+                <User className="w-3.5 h-3.5 text-[#10B981]" />
+              )}
+              <span className="hidden sm:inline">{t('navProfile')}</span>
             </button>
 
             {/* Hardware Wiring Modal Trigger */}
@@ -782,23 +1911,83 @@ export default function App() {
 
         {/* Active View Viewport */}
         <main className="flex-1 p-4 md:p-6 max-w-7xl w-full mx-auto space-y-6">
+          {/* Ask for Browser Notification Permission */}
+          {notifPermission === 'default' && !notifBannerDismissed && (
+            <section className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start sm:items-center gap-3">
+                <BellRing className="w-5 h-5 text-[#10B981] shrink-0" />
+                <div>
+                  <p className="text-xs font-bold text-emerald-800 dark:text-[#10B981]">
+                    {t('notifPermissionTitle')}
+                  </p>
+                  <p className="text-xs text-slate-700 dark:text-slate-300">
+                    {t('notifPermissionPrompt')}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void requestNotificationPermission()}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#10B981] hover:bg-emerald-600 text-slate-950 font-bold text-xs cursor-pointer whitespace-nowrap"
+                >
+                  {t('allowNotificationsBtn')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNotifBannerDismissed(true)}
+                  className="px-3 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-[#121A16] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  {t('laterBtn')}
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* Live BT Terminal Plant Readings & Stream visible across all app sections */}
+          {activeTab !== 'terminal' && (
+            <SharedBtTerminalStrip
+              btStatus={btStatus}
+              btDeviceName={btDeviceName}
+              activePlant={activePlant}
+              sensors={sensors}
+              pumpActive={pumpActive}
+              terminalLogs={terminalLogs}
+              onConnectBluetooth={() => void connectBluetooth()}
+              onRequestStatus={() => void sendBluetoothCommand('STATUS')}
+              onOpenTerminal={() => setActiveTab('terminal')}
+              t={t}
+            />
+          )}
+
           {/* 1. HOME DASHBOARD */}
           {activeTab === 'dashboard' && (
             <div className="space-y-6">
               <section className="rounded-xl border border-emerald-200 dark:border-emerald-900/40 bg-white dark:bg-[#121A16] p-6">
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-                  <div>
-                    <p className="text-xs font-semibold text-emerald-700 dark:text-[#10B981]">
-                      {activePlant.name} ({activePlant.scientific}) · Status:{' '}
-                      {overallNormal ? currentLang.normal : currentLang.attention}
-                    </p>
-                    <h1 className="text-2xl md:text-3xl font-bold tracking-tight mt-1 text-balance">
-                      {currentLang.welcome}
-                    </h1>
-                    <p className="mt-1.5 text-sm max-w-2xl text-slate-600 dark:text-slate-400">
-                      Real-time microclimate telemetry, requirement detection, and automated BLE irrigation calibrated for{' '}
-                      <strong className="text-slate-900 dark:text-slate-100">{activePlant.name}</strong>.
-                    </p>
+                  <div className="flex items-start gap-4">
+                    {userProfileImage && (
+                      <img
+                        src={userProfileImage}
+                        alt={authSession.user.name}
+                        className="w-14 h-14 rounded-full object-cover border-2 border-[#10B981] shrink-0"
+                      />
+                    )}
+                    <div>
+                      <p className="text-xs font-semibold text-emerald-700 dark:text-[#10B981]">
+                        {activePlant.name} ({activePlant.scientific}) · {t('statusLabel')}:{' '}
+                        {overallNormal ? currentLang.normal : currentLang.attention}
+                      </p>
+                      <h1 className="text-2xl md:text-3xl font-bold tracking-tight mt-1 text-balance">
+                        {t('welcomeUserTitle', { name: authSession.user.name })}
+                      </h1>
+                      <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400 mt-0.5">
+                        {currentLang.welcome}
+                      </p>
+                      <p className="mt-1.5 text-sm max-w-2xl text-slate-600 dark:text-slate-400">
+                        {t('dashboardDesc', { plant: activePlant.name })}
+                      </p>
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap gap-2.5 shrink-0">
@@ -806,21 +1995,85 @@ export default function App() {
                       onClick={() => setActiveTab('detector')}
                       className="px-4 py-2.5 rounded-lg bg-[#10B981] hover:bg-emerald-600 text-slate-950 font-semibold text-sm flex items-center gap-2 whitespace-nowrap cursor-pointer"
                     >
-                      <Activity className="w-4 h-4" /> Check Requirement Detector
+                      <Activity className="w-4 h-4" /> {t('checkDetectorBtn')}
                     </button>
                     <button
                       onClick={() => setActiveTab('irrigation')}
                       className="px-4 py-2.5 rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-[#F4F8F6] dark:bg-[#0A0F0D] hover:border-[#10B981] font-semibold text-sm flex items-center gap-2 whitespace-nowrap cursor-pointer"
                     >
-                      <Droplets className="w-4 h-4 text-cyan-600 dark:text-cyan-400" /> Water Supply &amp; Pump
+                      <Droplets className="w-4 h-4 text-cyan-600 dark:text-cyan-400" /> {t('waterSupplyBtn')}
                     </button>
                     <button
                       onClick={() => setActiveTab('plants')}
                       className="px-4 py-2.5 rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-[#F4F8F6] dark:bg-[#0A0F0D] hover:border-[#10B981] font-semibold text-sm flex items-center gap-2 whitespace-nowrap cursor-pointer"
                     >
-                      <Leaf className="w-4 h-4 text-[#10B981]" /> Change Plant
+                      <Leaf className="w-4 h-4 text-[#10B981]" /> {t('changePlantBtn')}
                     </button>
                   </div>
+                </div>
+              </section>
+
+              {/* Dashboard BT Terminal Plant Reading + Quick Pump ON/OFF Card */}
+              <section className="rounded-xl border border-emerald-200 dark:border-emerald-900/40 bg-white dark:bg-[#121A16] p-5 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-bold flex items-center gap-2 text-emerald-700 dark:text-[#10B981]">
+                      <Terminal className="w-4 h-4" />
+                      <span>{t('btLiveFeedTitle')} — {activePlant.name}</span>
+                    </h2>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                      {pumpActive ? t('pumpStatusOn') : t('pumpStatusOff')} · {t('reservoirTank')}:{' '}
+                      <span className="font-mono tabular-nums font-semibold">{reservoirLiters.toFixed(1)} L</span>
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handlePumpOn}
+                      disabled={pumpActive || reservoirLiters < 1}
+                      className="px-3.5 py-2 rounded-lg bg-[#10B981] hover:bg-emerald-600 disabled:opacity-50 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <Power className="w-3.5 h-3.5" /> {t('startPump')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handlePumpOff}
+                      disabled={!pumpActive}
+                      className="px-3.5 py-2 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-50 text-rose-700 dark:text-rose-300 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <Square className="w-3.5 h-3.5" /> {t('stopPump')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('terminal')}
+                      className="px-3 py-2 rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-[#F4F8F6] dark:bg-[#0A0F0D] hover:border-[#10B981] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      {t('openFullTerminal')}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-lg bg-[#060908] p-3 font-mono text-xs text-slate-200 space-y-1 max-h-28 overflow-y-auto">
+                  {terminalLogs.slice(-4).map((log) => (
+                    <div key={log.id} className="flex gap-2">
+                      <span className="text-slate-500 tabular-nums shrink-0">[{log.time}]</span>
+                      <span
+                        className={`font-semibold shrink-0 w-7 ${
+                          log.dir === 'RX'
+                            ? 'text-emerald-400'
+                            : log.dir === 'TX'
+                            ? 'text-cyan-400'
+                            : log.dir === 'ERR'
+                            ? 'text-rose-400'
+                            : 'text-amber-400'
+                        }`}
+                      >
+                        {log.dir}
+                      </span>
+                      <span className="break-all">{log.text}</span>
+                    </div>
+                  ))}
                 </div>
               </section>
 
@@ -851,13 +2104,13 @@ export default function App() {
                             ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
                           }`}
                         >
-                          {ok ? '● Optimal' : '▲ Check'}
+                          {ok ? t('optimalTag') : t('checkTag')}
                         </span>
                       </div>
 
                       <div className="mt-4">
                         <div className="flex justify-between text-xs mb-1.5">
-                          <span className="text-slate-500 dark:text-slate-400">Target: {m.target}</span>
+                          <span className="text-slate-500 dark:text-slate-400">{t('targetLabel')}: {m.target}</span>
                           <span className="font-mono tabular-nums font-semibold text-[#10B981]">{m.score}%</span>
                         </div>
                         <div className="w-full h-1.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 overflow-hidden">
@@ -874,27 +2127,76 @@ export default function App() {
                 })}
               </div>
 
-              {/* Auto-Shuffled Student Team & Inspirational Mentors */}
-              <section className="rounded-xl border border-emerald-200 dark:border-emerald-900/40 bg-white dark:bg-[#121A16] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                <div className="space-y-1.5">
-                  <p className="text-xs font-semibold text-emerald-700 dark:text-[#10B981]">
-                    Student Innovators (Auto-Shuffled Order)
-                  </p>
-                  <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                    {shuffledStudents.map((name, idx) => `${idx + 1}. ${name}`).join(' · ')}
-                  </p>
-                  <p className="text-xs text-slate-600 dark:text-slate-400">
-                    Inspired by Principal <strong className="text-slate-900 dark:text-slate-200">{INSPIRATIONAL_MENTORS.principal}</strong> &amp; Teachers{' '}
-                    <strong className="text-slate-900 dark:text-slate-200">{INSPIRATIONAL_MENTORS.teachers.join(', ')}</strong>
-                  </p>
-                </div>
-                <button
-                  onClick={() => setActiveTab('about')}
-                  className="px-3.5 py-2 rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-[#F4F8F6] dark:bg-[#0A0F0D] hover:border-[#10B981] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  View Team &amp; Mentors
-                </button>
-              </section>
+              {/* AgroCard & Monthly Garden Status Card */}
+              {agroCardState && (
+                <section className="rounded-xl border border-emerald-200 dark:border-emerald-900/40 bg-white dark:bg-[#121A16] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#10B981]">
+                        <Coins className="w-4 h-4" />
+                        {t('agroCardTitle')}
+                      </span>
+                      <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                        · {t('agroCardPlantSlotsLabel')}: {agroCardState.monthlyPlantsAdded}/{agroCardState.plantLimit}
+                      </span>
+                      {agroCardState.limitUnlocked && (
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-[#10B981] border border-emerald-500/30">
+                          {t('agroCardUnlockReached', { limit: agroCardState.plantLimit })}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-400">
+                      {t('agroCardRuleEnroll')} · {t('agroCardRuleGrowth')}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3 shrink-0">
+                    <div className="px-3.5 py-2 rounded-lg border border-emerald-200 dark:border-emerald-900/40 bg-[#F4F8F6] dark:bg-[#0A0F0D] text-xs">
+                      <span className="text-slate-500 dark:text-slate-400">{t('agroCardMonthlyLabel')}: </span>
+                      <strong className="font-mono tabular-nums text-[#10B981] text-sm">
+                        {agroCardState.monthlyAgroCard}
+                      </strong>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('profile')}
+                      className="px-3.5 py-2 rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-[#F4F8F6] dark:bg-[#0A0F0D] hover:border-[#10B981] text-xs font-semibold cursor-pointer"
+                    >
+                      {t('agroCardAllTimeLabel')}:{' '}
+                      <span className="font-mono tabular-nums text-[#10B981]">{agroCardState.lifetimeAgroCard}</span>
+                    </button>
+                    {agroCardState.enrolledPlants.some(
+                      (ep) => !ep.creditedGrowthDays.includes(agroCardState.todayKey)
+                    ) && (
+                      <button
+                        type="button"
+                        disabled={loggingGrowthId !== null}
+                        onClick={async () => {
+                          setLoggingGrowthId('all');
+                          try {
+                            await handleLogPlantGrowth();
+                          } finally {
+                            setLoggingGrowthId(null);
+                          }
+                        }}
+                        className="px-4 py-2 rounded-lg bg-[#10B981] hover:bg-emerald-600 disabled:opacity-55 text-slate-950 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {loggingGrowthId === 'all' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5" />
+                        )}
+                        {t('logAllGrowthBtn', {
+                          amount:
+                            agroCardState.enrolledPlants.filter(
+                              (ep) => !ep.creditedGrowthDays.includes(agroCardState.todayKey)
+                            ).length * 10,
+                        })}
+                      </button>
+                    )}
+                  </div>
+                </section>
+              )}
             </div>
           )}
 
@@ -903,18 +2205,106 @@ export default function App() {
             <div className="space-y-6">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div>
-                  <h2 className="text-2xl font-bold tracking-tight">Select Your Plant</h2>
+                  <h2 className="text-2xl font-bold tracking-tight">{t('selectPlantTitle')}</h2>
                   <p className="text-sm text-slate-600 dark:text-slate-400">
-                    Choose from {plants.length} pre-configured botanical profiles or add a custom plant.
+                    {t('selectPlantDesc', { count: plants.length })}
                   </p>
                 </div>
                 <button
                   onClick={() => setShowAddPlantModal(true)}
                   className="px-4 py-2.5 rounded-lg bg-[#10B981] hover:bg-emerald-600 text-slate-950 font-semibold text-sm inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
                 >
-                  <Plus className="w-4 h-4" /> Add Custom Plant
+                  <Plus className="w-4 h-4" /> {t('addCustomPlant')}
                 </button>
               </div>
+
+              {/* AgroCard Enrollment & Plant Limit Status */}
+              {agroCardState && (
+                <section className="rounded-xl border border-emerald-200 dark:border-emerald-900/40 bg-white dark:bg-[#121A16] p-4 space-y-3">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-4 text-xs">
+                      <div className="flex items-center gap-1.5 font-bold text-[#10B981]">
+                        <Coins className="w-4 h-4" />
+                        <span>{t('agroCardMonthlyLabel')}:</span>
+                        <span className="font-mono tabular-nums text-base">
+                          {agroCardState.monthlyAgroCard}
+                        </span>
+                      </div>
+                      <div className="text-slate-600 dark:text-slate-300">
+                        {t('agroCardPlantSlotsLabel')}:{' '}
+                        <strong className="font-mono tabular-nums text-slate-900 dark:text-white">
+                          {agroCardState.monthlyPlantsAdded} / {agroCardState.plantLimit}
+                        </strong>
+                      </div>
+                      <div className="text-emerald-700 dark:text-[#10B981] font-semibold flex items-center gap-1">
+                        <Award className="w-3.5 h-3.5" />
+                        {agroCardState.limitUnlocked
+                          ? t('agroCardUnlockReached', { limit: agroCardState.plantLimit })
+                          : t('agroCardUnlockRemaining', { remaining: agroCardState.agroCardToUnlock })}
+                      </div>
+                    </div>
+
+                    {agroCardState.enrolledPlants.some(
+                      (ep) => !ep.creditedGrowthDays.includes(agroCardState.todayKey)
+                    ) && (
+                      <button
+                        type="button"
+                        disabled={loggingGrowthId !== null}
+                        onClick={async () => {
+                          setLoggingGrowthId('all');
+                          try {
+                            await handleLogPlantGrowth();
+                          } finally {
+                            setLoggingGrowthId(null);
+                          }
+                        }}
+                        className="px-3.5 py-2 rounded-lg bg-[#10B981] hover:bg-emerald-600 disabled:opacity-55 text-slate-950 font-semibold text-xs inline-flex items-center gap-1.5 self-start cursor-pointer"
+                      >
+                        {loggingGrowthId === 'all' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5" />
+                        )}
+                        {t('logAllGrowthBtn', {
+                          amount:
+                            agroCardState.enrolledPlants.filter(
+                              (ep) => !ep.creditedGrowthDays.includes(agroCardState.todayKey)
+                            ).length * 10,
+                        })}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="w-full h-1.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 overflow-hidden">
+                    <div
+                      className="h-full bg-[#10B981] rounded-full transition-all duration-300"
+                      style={{
+                        width: `${Math.min(100, Math.round((agroCardState.monthlyAgroCard / 300) * 100))}%`,
+                      }}
+                    />
+                  </div>
+
+                  {agroCardNotice && (
+                    <p className="text-xs font-semibold text-emerald-700 dark:text-[#10B981]">
+                      {agroCardNotice}
+                    </p>
+                  )}
+                  {agroCardError && (
+                    <p className="text-xs font-semibold text-rose-600 dark:text-rose-400">
+                      {agroCardError}
+                    </p>
+                  )}
+                </section>
+              )}
+
+              {/* Recent Actions Done Across Plants */}
+              <RecentPlantActionsCard
+                actions={recentPlantActions}
+                activePlant={activePlant}
+                onClearActions={clearRecentPlantActions}
+                onSelectPlant={(plantId) => selectMonitoredPlant(plantId, 'Recent actions log')}
+                t={t}
+              />
 
               <div className="flex flex-col lg:flex-row gap-3">
                 <div className="flex items-center gap-2 px-3.5 py-2 rounded-lg border border-emerald-200 dark:border-emerald-900/40 bg-white dark:bg-[#121A16] flex-1">
@@ -923,7 +2313,7 @@ export default function App() {
                     type="text"
                     value={plantSearch}
                     onChange={(e) => setPlantSearch(e.target.value)}
-                    placeholder="Search plants by common or scientific name..."
+                    placeholder={t('searchPlantsPlaceholder')}
                     className="bg-transparent w-full text-sm focus:outline-none"
                   />
                 </div>
@@ -938,7 +2328,7 @@ export default function App() {
                           : 'border-emerald-200 dark:border-emerald-900/40 bg-white dark:bg-[#121A16] text-slate-600 dark:text-slate-400 hover:border-[#10B981]'
                       }`}
                     >
-                      {cat}
+                      {translateCategory(cat)}
                     </button>
                   ))}
                 </div>
@@ -947,13 +2337,24 @@ export default function App() {
               {filteredPlants.length === 0 ? (
                 <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/40 bg-white dark:bg-[#121A16] p-8 text-center">
                   <p className="text-sm text-slate-600 dark:text-slate-400">
-                    No plants match &ldquo;{plantSearch}&rdquo;. Try clearing your filter or add a custom plant.
+                    {t('noPlantsMatch', { query: plantSearch })}
                   </p>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
                   {filteredPlants.map((plant) => {
                     const isSelected = plant.id === selectedPlantId;
+                    const enrolledRecord = agroCardState?.enrolledPlants.find(
+                      (ep) => ep.plant.id === plant.id
+                    );
+                    const loggedToday = Boolean(
+                      enrolledRecord &&
+                        agroCardState &&
+                        enrolledRecord.creditedGrowthDays.includes(agroCardState.todayKey)
+                    );
+                    const limitReached = Boolean(
+                      agroCardState && agroCardState.monthlyPlantsAdded >= agroCardState.plantLimit
+                    );
                     return (
                       <article
                         key={plant.id}
@@ -964,49 +2365,116 @@ export default function App() {
                         }`}
                       >
                         <div>
-                          <div className="text-xs text-emerald-700 dark:text-[#10B981] font-medium">
-                            {plant.category} · <span className="italic text-slate-500 dark:text-slate-400">{plant.scientific}</span>
+                          {plant.imageUrl && (
+                            <div className="mb-3 rounded-lg overflow-hidden border border-emerald-200 dark:border-emerald-900/40 aspect-[16/9] bg-[#0A0F0D]">
+                              <img
+                                src={plant.imageUrl}
+                                alt={plant.name}
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                          )}
+                          <div className="flex items-center justify-between gap-2 text-xs text-emerald-700 dark:text-[#10B981] font-medium">
+                            <div className="truncate">
+                              {translateCategory(plant.category)} ·{' '}
+                              <span className="italic text-slate-500 dark:text-slate-400">{plant.scientific}</span>
+                            </div>
+                            {enrolledRecord && (
+                              <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-bold shrink-0">
+                                {t('enrolledBadge')}
+                              </span>
+                            )}
                           </div>
                           <h3 className="text-lg font-bold mt-1">{plant.name}</h3>
 
                           <div className="grid grid-cols-2 gap-y-1.5 gap-x-3 mt-4 py-3 border-y border-emerald-100 dark:border-emerald-900/40 text-xs font-mono tabular-nums">
                             <div>
-                              <span className="text-slate-500 dark:text-slate-400">Moisture:</span>{' '}
+                              <span className="text-slate-500 dark:text-slate-400">{t('idealMoisture')}:</span>{' '}
                               <strong>{plant.moisture[0]}–{plant.moisture[1]}%</strong>
                             </div>
                             <div>
-                              <span className="text-slate-500 dark:text-slate-400">Temp:</span>{' '}
+                              <span className="text-slate-500 dark:text-slate-400">{t('idealTemp')}:</span>{' '}
                               <strong>{plant.temp[0]}–{plant.temp[1]}°C</strong>
                             </div>
                             <div>
-                              <span className="text-slate-500 dark:text-slate-400">Sunlight:</span>{' '}
+                              <span className="text-slate-500 dark:text-slate-400">{t('idealSunlight')}:</span>{' '}
                               <strong>{(plant.lux[0] / 1000).toFixed(0)}k–{(plant.lux[1] / 1000).toFixed(0)}k Lux</strong>
                             </div>
                             <div>
-                              <span className="text-slate-500 dark:text-slate-400">Soil pH:</span>{' '}
+                              <span className="text-slate-500 dark:text-slate-400">{t('idealSoilPh')}:</span>{' '}
                               <strong>{plant.ph[0]}–{plant.ph[1]}</strong>
                             </div>
                           </div>
 
                           <p className="mt-3 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-                            <strong className="text-emerald-700 dark:text-[#10B981]">Botanical Fact:</strong> {plant.fact}
+                            <strong className="text-emerald-700 dark:text-[#10B981]">{t('botanicalFactLabel')}:</strong> {plant.fact}
                           </p>
                         </div>
 
-                        <button
-                          onClick={() => {
-                            setSelectedPlantId(plant.id);
-                            setActiveTab('dashboard');
-                          }}
-                          className={`mt-4 w-full py-2.5 rounded-lg font-semibold text-sm flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer ${
-                            isSelected
-                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-[#10B981] border border-[#10B981]/40'
-                              : 'bg-[#10B981] hover:bg-emerald-600 text-slate-950'
-                          }`}
-                        >
-                          {isSelected ? <Check className="w-4 h-4" /> : <Sprout className="w-4 h-4" />}
-                          {isSelected ? `Monitoring ${plant.name}` : `Monitor ${plant.name}`}
-                        </button>
+                        <div className="mt-4 space-y-2">
+                          <button
+                            onClick={() => {
+                              selectMonitoredPlant(plant.id, 'Plant catalog');
+                              setActiveTab('dashboard');
+                            }}
+                            className={`w-full py-2.5 rounded-lg font-semibold text-sm flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer ${
+                              isSelected
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-[#10B981] border border-[#10B981]/40'
+                                : 'bg-[#10B981] hover:bg-emerald-600 text-slate-950'
+                            }`}
+                          >
+                            {isSelected ? <Check className="w-4 h-4" /> : <Sprout className="w-4 h-4" />}
+                            {isSelected ? t('currentlyMonitoring') : t('monitorPlantBtn', { plant: plant.name })}
+                          </button>
+
+                          {!enrolledRecord ? (
+                            <button
+                              type="button"
+                              disabled={enrollingPlantId === plant.id || limitReached}
+                              onClick={async () => {
+                                setEnrollingPlantId(plant.id);
+                                try {
+                                  await handleEnrollPlant(plant);
+                                } catch (err) {
+                                  setAgroCardError(
+                                    err instanceof Error ? err.message : 'Unable to enroll plant.'
+                                  );
+                                } finally {
+                                  setEnrollingPlantId(null);
+                                }
+                              }}
+                              className="w-full py-2 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-[#F4F8F6] dark:bg-[#0A0F0D] hover:border-[#10B981] disabled:opacity-50 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              {enrollingPlantId === plant.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#10B981]" />
+                              ) : (
+                                <Coins className="w-3.5 h-3.5 text-[#10B981]" />
+                              )}
+                              <span>{t('enrollPlantBtn')}</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={loggedToday || loggingGrowthId === enrolledRecord.id}
+                              onClick={async () => {
+                                setLoggingGrowthId(enrolledRecord.id);
+                                try {
+                                  await handleLogPlantGrowth(enrolledRecord.id);
+                                } finally {
+                                  setLoggingGrowthId(null);
+                                }
+                              }}
+                              className="w-full py-2 rounded-lg border border-cyan-300 dark:border-cyan-900/60 bg-cyan-500/10 text-cyan-800 dark:text-cyan-300 disabled:opacity-60 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              {loggingGrowthId === enrolledRecord.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Sparkles className="w-3.5 h-3.5" />
+                              )}
+                              <span>{loggedToday ? t('growthLoggedToday') : t('logGrowthBtn')}</span>
+                            </button>
+                          )}
+                        </div>
                       </article>
                     );
                   })}
@@ -1021,7 +2489,7 @@ export default function App() {
               <section className="rounded-xl border border-emerald-200 dark:border-emerald-900/40 bg-white dark:bg-[#121A16] p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div>
                   <div className="flex items-center gap-3 text-xs font-semibold">
-                    <span className="text-emerald-700 dark:text-[#10B981]">CORE DETECTOR</span>
+                    <span className="text-emerald-700 dark:text-[#10B981]">{t('coreDetector')}</span>
                     <span aria-hidden="true" className="text-slate-400">·</span>
                     <span
                       className={
@@ -1030,91 +2498,26 @@ export default function App() {
                           : 'text-rose-600 dark:text-rose-400'
                       }
                     >
-                      STATUS: {overallNormal ? currentLang.normal : currentLang.attention}
+                      {t('statusLabel')}: {overallNormal ? currentLang.normal : currentLang.attention}
                     </span>
                   </div>
-                  <h2 className="text-2xl font-bold mt-1">Requirement Detector — {activePlant.name}</h2>
+                  <h2 className="text-2xl font-bold mt-1">{t('detectorTitle', { plant: activePlant.name })}</h2>
                   <p className="text-sm text-slate-600 dark:text-slate-400">
-                    Compares live sensor readings against {activePlant.name} biological target ranges.
+                    {t('detectorSubtitle', { plant: activePlant.name })}
                   </p>
                 </div>
 
                 <button
                   onClick={() => {
-                    setSimEnabled((prev) => !prev);
                     setSimSensors({ ...sensors });
+                    setActiveTab('simulation');
                   }}
-                  className={`px-4 py-2.5 rounded-lg text-sm font-semibold border flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
-                    simEnabled
-                      ? 'bg-[#10B981] text-slate-950 border-[#10B981]'
-                      : 'border-emerald-200 dark:border-emerald-900/50 bg-[#F4F8F6] dark:bg-[#0A0F0D] hover:border-[#10B981]'
-                  }`}
+                  className="px-4 py-2.5 rounded-lg text-sm font-semibold border border-emerald-200 dark:border-emerald-900/50 bg-[#F4F8F6] dark:bg-[#0A0F0D] hover:border-[#10B981] flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <Sliders className="w-4 h-4" />
-                  {simEnabled ? 'Simulation Lab: Active' : 'Student Simulation Lab'}
+                  <Sliders className="w-4 h-4 text-[#10B981]" />
+                  {t('openSimLabBtn')}
                 </button>
               </section>
-
-              {/* Student Simulation Lab */}
-              {simEnabled && (
-                <section className="rounded-xl border border-[#10B981]/50 bg-white dark:bg-[#121A16] p-5 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h3 className="font-bold text-lg flex items-center gap-2">
-                        <Sliders className="w-4 h-4 text-[#10B981]" />
-                        Interactive Student Simulation Lab
-                      </h3>
-                      <p className="text-xs text-slate-600 dark:text-slate-400">
-                        Adjust sliders to test environmental stress on {activePlant.name} (Simulated Health:{' '}
-                        <strong className="font-mono tabular-nums text-[#10B981]">{healthMetrics.total}/100</strong>).
-                      </p>
-                    </div>
-                    <button
-                      onClick={() => setSimSensors({ ...sensors })}
-                      className="px-3 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-[#F4F8F6] dark:bg-[#0A0F0D] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" /> Reset to Live
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {(
-                      [
-                        { key: 'moisture', label: 'Soil Moisture (%)', min: 0, max: 100, step: 1 },
-                        { key: 'temp', label: 'Temperature (°C)', min: 0, max: 50, step: 0.5 },
-                        { key: 'humidity', label: 'Air Humidity (%)', min: 0, max: 100, step: 1 },
-                        { key: 'lux', label: 'Sunlight Intensity (Lux)', min: 0, max: 80000, step: 500 },
-                        { key: 'ph', label: 'Soil pH', min: 3.5, max: 9.5, step: 0.1 },
-                        { key: 'ec', label: 'Soil EC (mS/cm)', min: 0.1, max: 5.0, step: 0.1 },
-                      ] as const
-                    ).map((slider) => (
-                      <div
-                        key={slider.key}
-                        className="p-3.5 rounded-lg border border-emerald-100 dark:border-emerald-900/40 bg-[#F4F8F6] dark:bg-[#0A0F0D]"
-                      >
-                        <div className="flex justify-between text-xs font-semibold mb-2">
-                          <span>{slider.label}</span>
-                          <span className="font-mono tabular-nums text-[#10B981]">{simSensors[slider.key]}</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={slider.min}
-                          max={slider.max}
-                          step={slider.step}
-                          value={simSensors[slider.key]}
-                          onChange={(e) =>
-                            setSimSensors((prev) => ({
-                              ...prev,
-                              [slider.key]: parseFloat(e.target.value),
-                            }))
-                          }
-                          className="w-full accent-[#10B981] cursor-pointer"
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              )}
 
               {/* Actionable Diagnostic Cards */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1136,7 +2539,7 @@ export default function App() {
                             <h3 className="font-bold">{d.label}</h3>
                           </div>
                           <p className="text-xs mt-1 text-slate-600 dark:text-slate-400 font-mono tabular-nums">
-                            Reading: <strong className="text-slate-900 dark:text-slate-100">{d.value}</strong> · Target:{' '}
+                            {t('readingLabel')}: <strong className="text-slate-900 dark:text-slate-100">{d.value}</strong> · {t('targetLabel')}:{' '}
                             {d.target}
                           </p>
                         </div>
@@ -1146,7 +2549,7 @@ export default function App() {
                             d.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
                           }`}
                         >
-                          {d.ok ? 'NORMAL' : d.low ? 'TOO LOW' : 'TOO HIGH'}
+                          {d.ok ? t('normalTag') : d.low ? t('tooLow') : t('tooHigh')}
                         </span>
                       </div>
 
@@ -1159,12 +2562,22 @@ export default function App() {
                           <input
                             type="checkbox"
                             checked={done}
-                            onChange={() =>
-                              setCompletedAdvice((prev) => ({ ...prev, [d.key]: !prev[d.key] }))
-                            }
+                            onChange={() => {
+                              const nextDone = !done;
+                              setCompletedAdvice((prev) => ({ ...prev, [d.key]: nextDone }));
+                              recordPlantAction({
+                                plantId: activePlant.id,
+                                plantName: activePlant.name,
+                                category: 'detector',
+                                title: nextDone
+                                  ? `Completed ${d.label} Care Action`
+                                  : `Reopened ${d.label} Care Action`,
+                                detail: `${d.label}: ${d.value} (Target: ${d.target}).`,
+                              });
+                            }}
                             className="rounded accent-[#10B981]"
                           />
-                          Mark Completed
+                          {t('markCompleted')}
                         </label>
                       )}
                     </article>
@@ -1174,27 +2587,103 @@ export default function App() {
             </div>
           )}
 
+          {/* 3B. STUDENT SIMULATION LAB (Dedicated Section) */}
+          {activeTab === 'simulation' && (
+            <StudentSimulationLabView
+              activePlant={activePlant}
+              liveSensors={sensors}
+              simSensors={simSensors}
+              setSimSensors={setSimSensors}
+              healthMetrics={healthMetrics}
+              diagnostics={diagnostics}
+              currentLang={currentLang}
+              t={t}
+            />
+          )}
+
           {/* 4. WATER SUPPLY & IRRIGATION */}
           {activeTab === 'irrigation' && (
             <IrrigationView
               activePlant={activePlant}
               sensors={sensors}
               irrigationMode={irrigationMode}
-              setIrrigationMode={setIrrigationMode}
-              reservoirLiters={reservoirLiters}
-              onRefillReservoir={() => setReservoirLiters(200)}
-              waterSource={waterSource}
-              setWaterSource={setWaterSource}
-              pumpActive={pumpActive}
-              onToggleManualPump={() => {
-                const next = !pumpActive;
-                setPumpActive(next);
-                void sendBluetoothCommand(next ? 'PUMP_ON' : 'PUMP_OFF');
+              setIrrigationMode={(mode) => {
+                setIrrigationMode(mode);
+                recordPlantAction({
+                  plantId: activePlant.id,
+                  plantName: activePlant.name,
+                  category: 'irrigation',
+                  title: `Switched to ${mode === 'auto' ? 'Smart Auto' : 'Manual'} Irrigation`,
+                  detail: `Updated watering mode for ${activePlant.name}.`,
+                });
               }}
+              reservoirLiters={reservoirLiters}
+              onRefillReservoir={() => {
+                setReservoirLiters(200);
+                recordPlantAction({
+                  plantId: activePlant.id,
+                  plantName: activePlant.name,
+                  category: 'irrigation',
+                  title: 'Refilled Water Reservoir (200 L)',
+                  detail: `Water tank restored to 100% capacity for ${activePlant.name}.`,
+                });
+              }}
+              waterSource={waterSource}
+              setWaterSource={(src) => {
+                setWaterSource(src);
+                recordPlantAction({
+                  plantId: activePlant.id,
+                  plantName: activePlant.name,
+                  category: 'irrigation',
+                  title: `Changed Water Source to ${src}`,
+                  detail: `Updated supply source for ${activePlant.name}.`,
+                });
+              }}
+              pumpActive={pumpActive}
+              onPumpOn={handlePumpOn}
+              onPumpOff={handlePumpOff}
               pulseSecondsLeft={pulseSecondsLeft}
               onTriggerWaterPulse={triggerWaterPulse}
               litersSaved={litersSaved}
+              terminalLogs={terminalLogs}
               onSendCommand={(cmd) => void sendBluetoothCommand(cmd)}
+              t={t}
+            />
+          )}
+
+          {/* 4B. PLANT NOTIFICATIONS & ALERTS */}
+          {activeTab === 'notifications' && (
+            <NotificationsView
+              activePlant={activePlant}
+              notifications={notifications}
+              permission={notifPermission}
+              onRequestPermission={requestNotificationPermission}
+              onSendTestNotification={() =>
+                pushPlantNotification(
+                  {
+                    plantId: activePlant.id,
+                    plantName: activePlant.name,
+                    metricKey: 'bt',
+                    severity: 'info',
+                    title: `${activePlant.name} — AGROSMART Alert Test`,
+                    message: `Live check: Soil moisture ${sensors.moisture.toFixed(1)}%, Temp ${sensors.temp.toFixed(1)}°C, Sunlight ${Math.round(sensors.lux).toLocaleString()} Lux.`,
+                    actionType: 'open_detector',
+                  },
+                  true
+                )
+              }
+              onScanPlantNeeds={() => emitPlantNeedNotifications(true)}
+              onMarkAllRead={() =>
+                setNotifications((prev) => prev.map((item) => ({ ...item, read: true })))
+              }
+              onMarkRead={(id) =>
+                setNotifications((prev) =>
+                  prev.map((item) => (item.id === id ? { ...item, read: true } : item))
+                )
+              }
+              onClearAll={() => setNotifications([])}
+              onNotificationAction={handleNotificationAction}
+              t={t}
             />
           )}
 
@@ -1209,7 +2698,13 @@ export default function App() {
               onExportLogs={exportLogs}
               onSendCommand={(cmd) => void sendBluetoothCommand(cmd)}
               onSimulatePacket={parseSensorLine}
+              t={t}
             />
+          )}
+
+          {/* 5B. SENSORS & THEIR PRICE */}
+          {activeTab === 'sensors' && (
+            <SensorsCatalogView t={t} onOpenWiringModal={() => setShowWiringModal(true)} />
           )}
 
           {/* 6. PLANT HEALTH REPORT */}
@@ -1218,40 +2713,90 @@ export default function App() {
               activePlant={activePlant}
               sensors={effectiveSensors}
               healthMetrics={healthMetrics}
+              litersSaved={litersSaved}
+              ownerName={authSession.user.name}
+              ownerPhone={authSession.user.phone}
+              onSaveReport={handleSaveReport}
+              t={t}
             />
           )}
 
           {/* 7. PLANT CARE ASSISTANT */}
           {activeTab === 'assistant' && (
             <PlantCareAssistantView
+              authToken={authSession.token}
+              onSessionExpired={handleSessionExpired}
               activePlant={activePlant}
               sensors={effectiveSensors}
               healthScore={healthMetrics.total}
               currentLang={currentLang}
               issueLabels={issueList.map((i) => `${i.label} (${i.low ? 'low' : 'high'})`)}
+              t={t}
             />
           )}
 
           {/* 8. LEARN TO GROW */}
-          {activeTab === 'learn' && <LearnToGrowView />}
+          {activeTab === 'learn' && <LearnToGrowView t={t} />}
 
-          {/* 9. ABOUT OUR PROJECT */}
-          {activeTab === 'about' && (
-            <AboutProjectView
-              students={shuffledStudents}
-              onReshuffle={() => setShuffledStudents((prev) => shuffleTeamMembers(prev))}
+          {/* 9. STUDENT INNOVATORS */}
+          {activeTab === 'innovators' && <StudentInnovatorsView students={shuffledStudents} t={t} />}
+
+          {/* 9B. PROFILE & SAVED PDF REPORTS */}
+          {activeTab === 'profile' && (
+            <ProfileView
+              user={authSession.user}
+              isMainMobile={authSession.currentDevice.isMain}
+              userImage={userProfileImage}
+              langCode={langCode}
+              translatingUi={translatingUi}
+              activePlant={activePlant}
+              sensors={effectiveSensors}
+              healthMetrics={healthMetrics}
+              litersSaved={litersSaved}
+              savedReports={savedReports}
+              agroCardState={agroCardState}
+              onLogPlantGrowth={handleLogPlantGrowth}
+              onChangeLanguage={(code) => void handleChangeLanguage(code)}
+              onUpdateProfilePhoto={async (dataUrl) => {
+                await handleSaveProfilePatch({ profileImage: dataUrl });
+              }}
+              onChangePhoneNumber={handleChangePhoneNumber}
+              onSaveReport={handleSaveReport}
+              onDeleteReport={handleDeleteReport}
+              t={t}
             />
           )}
+
+          {/* 10. PHONE MANAGEMENT */}
+          {activeTab === 'phones' && (
+            <PhoneManagementView
+              user={authSession.user}
+              currentDevice={authSession.currentDevice}
+              devices={authSession.devices}
+              onRefreshDevices={refreshDevices}
+              onRemoveDevice={removeOtherDevice}
+              onLogout={handleLogout}
+              t={t}
+            />
+          )}
+
+          {/* 11. ABOUT OUR PROJECT */}
+          {activeTab === 'about' && <AboutProjectView t={t} />}
         </main>
       </div>
 
       {/* Modals */}
-      <HardwareWiringModal open={showWiringModal} onClose={() => setShowWiringModal(false)} />
+      <HardwareWiringModal open={showWiringModal} t={t} onClose={() => setShowWiringModal(false)} />
       <AddCustomPlantModal
         open={showAddPlantModal}
+        authToken={authSession.token}
+        monthlyPlantsAdded={agroCardState?.monthlyPlantsAdded ?? 0}
+        plantLimit={agroCardState?.plantLimit ?? 20}
+        monthlyAgroCard={agroCardState?.monthlyAgroCard ?? 0}
+        t={t}
         onClose={() => setShowAddPlantModal(false)}
-        onAddPlant={(newPlant) => {
-          setPlants((prev) => [newPlant, ...prev]);
+        onAddPlant={async (newPlant) => {
+          await handleEnrollPlant(newPlant, true);
           setSelectedPlantId(newPlant.id);
         }}
       />
